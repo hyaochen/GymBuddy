@@ -104,6 +104,7 @@ export async function GET(req: NextRequest) {
         if (decision === "claim") {
             // 註冊不驗證 email，這個帳號的密碼／passkey 可能是別人預先設定的。
             // 綁定 Google 的同時清掉密碼與 passkey，並讓既有 session 失效。
+            // 預先註冊者掛在帳號上的推播訂閱也一併刪除；正常使用者的裝置下次開 App 會自動重新訂閱。
             const target = user!
             const [updated] = await prisma.$transaction([
                 prisma.user.update({
@@ -115,6 +116,7 @@ export async function GET(req: NextRequest) {
                     },
                 }),
                 prisma.passkey.deleteMany({ where: { userId: target.id } }),
+                prisma.pushSubscription.deleteMany({ where: { userId: target.id } }),
             ])
             user = updated
             console.warn("[google-auth] Claimed email-matched account, credentials reset", { userId: updated.id })
