@@ -17,6 +17,7 @@ import { URL } from 'url'
 import webpush from 'web-push'
 import prisma from '@/lib/prisma'
 import { planPushRecovery } from '@/lib/push-recovery'
+import { isAllowedPushEndpoint } from '@/lib/push-endpoint'
 
 // In-memory timer store for active rest timers. The DB is the source of truth.
 const timers = new Map<string, ReturnType<typeof setTimeout>>()
@@ -48,6 +49,7 @@ function clearLocalTimers(userId: string, tagPattern?: string) {
 }
 
 // ─── Push event log (queryable via /api/push/log) ────────────────────────────
+// detail must never contain upstream response bodies; status codes only.
 interface PushLogEntry { ts: string; event: string; userId: string; detail?: string }
 const pushLog: PushLogEntry[] = []
 const MAX_PUSH_LOG = 200
@@ -110,6 +112,12 @@ async function sendNotificationWithOneHourJwt(
     sub: webpush.PushSubscription,
     payload: string,
 ): Promise<{ statusCode: number; body: string }> {
+    // Second line of defence: rows saved before the allowlist existed must not be contacted.
+    // Resolves as 410 so existing callers drop the unusable row (and nothing else).
+    if (!isAllowedPushEndpoint(sub.endpoint)) {
+        console.warn('[push] Blocked by endpoint allowlist, request not sent')
+        return { statusCode: 410, body: 'endpoint-not-allowed' }
+    }
     ensureVapid()
 
     const pub     = process.env.VAPID_PUBLIC_KEY!
@@ -126,7 +134,7 @@ async function sendNotificationWithOneHourJwt(
 
     delete details.headers['authorization']
     details.headers['Authorization'] = authorization
-    console.log(`[push] Sending to ${details.endpoint} — auth: ${authorization.substring(0, 60)}...`)
+    console.log(`[push] Sending to host ${endpointUrl.hostname}`)
 
     return new Promise((resolve, reject) => {
         const req = https.request({
@@ -201,7 +209,7 @@ export async function getSubscriptionForUser(userId: string): Promise<webpush.Pu
 
 export async function removePushSubscription(userId: string, endpoint?: string) {
     if (endpoint) {
-        await prisma.pushSubscription.deleteMany({ where: { endpoint } })
+        await prisma.pushSubscription.deleteMany({ where: { endpoint, userId } })
     } else {
         await prisma.pushSubscription.deleteMany({ where: { userId } })
     }
@@ -414,8 +422,8 @@ async function sendWithRetry(sub: webpush.PushSubscription, userId: string, titl
         }
 
         const status = ok ? 'OK' : 'FAIL'
-        addPushLog(ok ? 'PUSH_SENT_OK' : 'PUSH_SENT_FAIL', userId, `status=${result.statusCode} body=${result.body} tag=${tag} endpoint=...${endpointTail}`)
-        console.log(`[push] ${status} Sent — status=${result.statusCode} body=${result.body} user=${userId} tag=${tag} endpoint=...${endpointTail}`)
+        addPushLog(ok ? 'PUSH_SENT_OK' : 'PUSH_SENT_FAIL', userId, `status=${result.statusCode} tag=${tag} endpoint=...${endpointTail}`)
+        console.log(`[push] ${status} Sent — status=${result.statusCode} user=${userId} tag=${tag} endpoint=...${endpointTail}`)
         if (result.statusCode === 410) {
             await removePushSubscription(userId, sub.endpoint)
             addPushLog('SUBSCRIPTION_REMOVED', userId, `Expired (410 Gone) endpoint=...${endpointTail}`)
@@ -464,15 +472,15 @@ export async function sendPushNow(
     const firstResult = results[0]
     if (firstResult.status === 'rejected') {
         const err = firstResult.reason
-        const msg = err instanceof Error ? err.message : String(err)
-        return { ok: false, error: msg, hasSubscription: true, deliveredTo: successful }
+        console.error('[push] sendPushNow failed:', err)
+        return { ok: false, error: '推播送出失敗', hasSubscription: true, deliveredTo: successful }
     }
     return {
         ok: successful > 0,
         status: firstResult.value.statusCode,
         hasSubscription: true,
         deliveredTo: successful,
-        error: successful === 0 ? firstResult.value.body : undefined,
+        error: successful === 0 ? `推播服務回應 ${firstResult.value.statusCode}` : undefined,
     }
 }
 
