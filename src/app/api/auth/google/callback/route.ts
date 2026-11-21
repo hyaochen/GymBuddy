@@ -3,7 +3,7 @@ import { cookies } from "next/headers"
 import prisma from "@/lib/prisma"
 import { signSession } from "@/lib/session"
 import { sessionCookieSecure } from "@/lib/cookie-security"
-import { sanitizeNickname } from "@/lib/account-rules"
+import { decideGoogleLink, sanitizeNickname } from "@/lib/account-rules"
 
 export const runtime = "nodejs"
 
@@ -87,24 +87,40 @@ export async function GET(req: NextRequest) {
         const verifiedEmail = googleUser.email.trim().toLowerCase()
 
         // Find or create user
-        let user = await prisma.user.findUnique({ where: { googleId: googleUser.sub } })
-        if (!user) {
-            user = await prisma.user.findUnique({ where: { email: verifiedEmail } })
+        const byGoogleId = await prisma.user.findUnique({ where: { googleId: googleUser.sub } })
+        let user = byGoogleId ?? await prisma.user.findUnique({ where: { email: verifiedEmail } })
+
+        const decision = decideGoogleLink({
+            foundByGoogleId: byGoogleId !== null,
+            user,
+            googleSub: googleUser.sub,
+        })
+
+        if (decision === "reject") {
+            console.warn("[google-auth] Rejected mismatched Google account link", { userId: user!.id })
+            return NextResponse.redirect(new URL("/login?error=" + encodeURIComponent("Google account mismatch"), baseUrl))
         }
 
-        if (user) {
-            if (user.googleId && user.googleId !== googleUser.sub) {
-                console.warn("[google-auth] Rejected mismatched Google account link", { userId: user.id })
-                return NextResponse.redirect(new URL("/login?error=" + encodeURIComponent("Google account mismatch"), baseUrl))
-            }
-            // Link Google ID if not yet linked
-            if (!user.googleId) {
-                user = await prisma.user.update({
-                    where: { id: user.id },
-                    data: { googleId: googleUser.sub },
-                })
-            }
-        } else {
+        if (decision === "claim") {
+            // 註冊不驗證 email，這個帳號的密碼／passkey 可能是別人預先設定的。
+            // 綁定 Google 的同時清掉密碼與 passkey，並讓既有 session 失效。
+            const target = user!
+            const [updated] = await prisma.$transaction([
+                prisma.user.update({
+                    where: { id: target.id },
+                    data: {
+                        googleId: googleUser.sub,
+                        passwordHash: null,
+                        tokenVersion: { increment: 1 },
+                    },
+                }),
+                prisma.passkey.deleteMany({ where: { userId: target.id } }),
+            ])
+            user = updated
+            console.warn("[google-auth] Claimed email-matched account, credentials reset", { userId: updated.id })
+        }
+
+        if (!user) {
             // Create new user with Google account
             // 產生符合暱稱規則（2-20 字、不含 @ 等字元）且不重複（不分大小寫）的名稱
             const base = sanitizeNickname(googleUser.name, `user_${googleUser.sub.slice(-6)}`)
