@@ -58,6 +58,10 @@ COPY --chown=nextjs:nodejs --from=builder /app/.next/standalone ./
 COPY --chown=nextjs:nodejs --from=builder /app/.next/static ./.next/static
 COPY --chown=nextjs:nodejs --from=builder /app/public ./public
 
+# Build-time guard (T-GB-023): push-scheduler loads web-push/src/vapid-helper via
+# createRequire at runtime; fail the build if standalone tracing dropped it.
+RUN node -e "require.resolve('web-push/src/vapid-helper')"
+
 # Prisma CLI + engines for `migrate deploy` in docker-start.sh.
 # File tracing only bundles the client runtime, not the CLI/schema-engine.
 COPY --chown=nextjs:nodejs --from=builder /app/prisma ./prisma
