@@ -407,7 +407,8 @@ export default function MessagesClient({
         >
             {fullscreen && <NeutralTab />}
             {/* Header */}
-            <div className="flex flex-shrink-0 items-center gap-2 px-3 py-2 border-b border-border bg-background">
+            <div className="flex-shrink-0 border-b border-border bg-background">
+            <div className="mx-auto flex w-full items-center gap-2 px-3 py-2 md:max-w-3xl">
                 <Link href="/social" aria-label="返回社交" className="p-2 -ml-1 rounded-lg text-muted-foreground hover:text-foreground">
                     <ArrowLeft className="h-5 w-5" />
                 </Link>
@@ -538,9 +539,11 @@ export default function MessagesClient({
                     )}
                 </div>
             </div>
+            </div>
 
             {/* Messages */}
-            <div ref={listRef} onScroll={onScroll} onClick={onListClick} className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-contain px-3 py-3 space-y-2">
+            <div ref={listRef} onScroll={onScroll} onClick={onListClick} className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-contain">
+            <div className="mx-auto w-full space-y-2 px-3 py-3 md:max-w-3xl">
                 {!loaded && (
                     <div className="flex justify-center py-8 text-muted-foreground">
                         <Loader2 className="h-5 w-5 animate-spin" />
@@ -680,11 +683,13 @@ export default function MessagesClient({
                     )
                 })}
             </div>
+            </div>
 
             {/* Composer */}
+            <div className="flex-shrink-0 border-t border-border bg-background">
             <div
                 className={cn(
-                    "flex-shrink-0 border-t border-border bg-background px-3 pt-2 space-y-2 md:pb-2",
+                    "mx-auto w-full space-y-2 px-3 pt-2 md:max-w-3xl md:pb-2",
                     keyboardOpen || stickerOpen ? "pb-2" : "pb-[max(0.5rem,env(safe-area-inset-bottom,0px))]"
                 )}
             >
@@ -791,9 +796,14 @@ export default function MessagesClient({
                     <p className="text-[11px] text-destructive">閱後即焚已開啟：對方讀取後 30 秒雙方都會消失</p>
                 )}
             </div>
+            </div>
 
             {stickerOpen && (
-                <StickerPanel heightPx={panelPx} disabled={sending} lib={stickerLib} onPick={s => void pickSticker(s)} />
+                <div className="flex-shrink-0 bg-background">
+                    <div className="mx-auto w-full md:max-w-3xl">
+                        <StickerPanel heightPx={panelPx} disabled={sending} lib={stickerLib} onPick={s => void pickSticker(s)} />
+                    </div>
+                </div>
             )}
 
             {/* Burn confirmation */}
