@@ -775,7 +775,7 @@ export default function SheetChat({
                         aria-label="插入貼圖"
                         data-testid="sticker-dialog"
                         onMouseDown={e => e.stopPropagation()}
-                        className="flex w-[520px] max-w-[90vw] flex-col overflow-hidden rounded-md border border-slate-300 bg-white shadow-2xl"
+                        className="flex w-[800px] max-w-[94vw] flex-col overflow-hidden rounded-md border border-slate-300 bg-white shadow-2xl"
                     >
                         <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-3 py-2">
                             <span className="font-medium">插入貼圖</span>
@@ -783,7 +783,7 @@ export default function SheetChat({
                                 <X className="h-4 w-4" />
                             </button>
                         </div>
-                        <StickerPanel sheet heightPx={288} disabled={sending} lib={stickerLib} onPick={s => void pickSticker(s)} />
+                        <StickerPanel sheet heightPx={320} disabled={sending} lib={stickerLib} onPick={s => void pickSticker(s)} />
                     </div>
                 </div>
             )}

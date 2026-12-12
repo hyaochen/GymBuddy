@@ -10,7 +10,7 @@ import StickerPanel from "./StickerPanel"
 const MAX_CHARS = 2000
 const TEXTAREA_MAX_PX = 138
 const KEYBOARD_GAP_PX = 120
-const FAKE_PANEL_PX = 300
+const FAKE_PANEL_PX = 320
 
 interface FakeBubble {
     id: number

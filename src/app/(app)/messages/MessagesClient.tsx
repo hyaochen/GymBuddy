@@ -13,6 +13,7 @@ import { useCall } from "@/components/call/CallProvider"
 import { formatCallRecord } from "@/lib/call-format"
 import { classifyGesture, hasReachedThreshold, swipeOffset, swipeProgress } from "@/lib/dm-swipe"
 import { plainBody, type StickerRef } from "@/lib/dm-stickers"
+import { phonePanelHeight } from "@/lib/sticker-grid"
 import StickerImage, { StickerRemoved } from "./StickerImage"
 import StickerPanel from "./StickerPanel"
 import StickerComposer from "./StickerComposer"
@@ -39,10 +40,6 @@ const SWIPE_CLICK_GUARD_MS = 400
 const MAX_CHARS = DM_MAX_CHARS
 // iOS keeps the layout viewport and only shrinks the visual one when the keyboard opens.
 const KEYBOARD_GAP_PX = 120
-// The sticker panel is about as tall as the keyboard it replaces; before a keyboard height is known, use this.
-const STICKER_PANEL_DEFAULT_PX = 300
-const STICKER_PANEL_MIN_PX = 240
-const STICKER_PANEL_MAX_PX = 380
 
 function formatTime(iso: string): string {
     return new Date(iso).toLocaleTimeString("zh-TW", { hour: "2-digit", minute: "2-digit", hour12: false })
@@ -100,7 +97,7 @@ export default function MessagesClient({
     const [lightbox, setLightbox] = useState<string | null>(null)
     const [menuOpen, setMenuOpen] = useState(false)
     const [stickerOpen, setStickerOpen] = useState(false)
-    const [panelPx, setPanelPx] = useState(STICKER_PANEL_DEFAULT_PX)
+    const [panelPx, setPanelPx] = useState<number | null>(null)
     const call = useCall()
     const callBusy = !call || call.phase !== "idle"
 
@@ -172,7 +169,7 @@ export default function MessagesClient({
                 const kb = window.innerHeight - vv.height
                 setKeyboardOpen(kb > KEYBOARD_GAP_PX)
                 if (kb > KEYBOARD_GAP_PX) {
-                    setPanelPx(Math.min(STICKER_PANEL_MAX_PX, Math.max(STICKER_PANEL_MIN_PX, Math.round(kb))))
+                    setPanelPx(Math.round(kb))
                 }
             }
             // iOS may scroll the layout viewport to reveal the focused field; keep it pinned.
@@ -801,7 +798,7 @@ export default function MessagesClient({
             {stickerOpen && (
                 <div className="flex-shrink-0 bg-background">
                     <div className="mx-auto w-full md:max-w-3xl">
-                        <StickerPanel heightPx={panelPx} disabled={sending} lib={stickerLib} onPick={s => void pickSticker(s)} />
+                        <StickerPanel heightPx={phonePanelHeight(panelPx, typeof window === "undefined" ? 0 : window.innerHeight)} disabled={sending} lib={stickerLib} onPick={s => void pickSticker(s)} />
                     </div>
                 </div>
             )}
