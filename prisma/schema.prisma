@@ -95,6 +95,7 @@ model User {
   dmClear                DmClear?
   dmDisguise             DmDisguise?
   dmDisguiseTokens       DmDisguiseToken[]
+  dmStickerUsage         DmStickerUsage[]
 
   @@index([email])
   @@map("users")
@@ -608,7 +609,10 @@ model DirectMessage {
   callType        String? // 'audio' | 'video'
   callDurationSec Int?
   callResult      String? // completed | missed | rejected | cancelled | busy
+  // kind = 'sticker': the sticker row; SetNull when the sticker is deleted ("sticker removed").
+  stickerId       String?
 
+  sticker  DmSticker? @relation(fields: [stickerId], references: [id], onDelete: SetNull)
   sender   User @relation("DmSent", fields: [senderId], references: [id], onDelete: Cascade)
   receiver User @relation("DmReceived", fields: [receiverId], references: [id], onDelete: Cascade)
   replyTo  DirectMessage?  @relation("DmReply", fields: [replyToId], references: [id], onDelete: SetNull)
@@ -617,6 +621,7 @@ model DirectMessage {
   @@index([senderId, receiverId, createdAt])
   @@index([receiverId, senderId, createdAt])
   @@index([ephemeral, readAt])
+  @@index([stickerId])
   @@map("direct_messages")
 }
 
@@ -660,4 +665,51 @@ model DmDisguiseToken {
 
   @@index([userId, kind, expiresAt])
   @@map("dm_disguise_tokens")
+}
+
+// DM sticker library (T-GB-028). Managed by the ids in STICKER_ADMIN_USER_IDS, usable by both DM users.
+// Image bytes live in bytea like DM images. Unlike messages these tables ARE backed up (owner's artwork).
+model DmStickerPack {
+  id        String      @id @default(cuid())
+  name      String
+  sortOrder Int         @default(0)
+  createdAt DateTime    @default(now())
+  stickers  DmSticker[]
+
+  @@map("dm_sticker_packs")
+}
+
+model DmSticker {
+  id        String   @id @default(cuid())
+  packId    String
+  mime      String
+  data      Bytes
+  width     Int
+  height    Int
+  animated  Boolean  @default(false)
+  // sha256 of the stored bytes; unique across all packs so the same picture is never stored twice.
+  sha256    String   @unique
+  sortOrder Int      @default(0)
+  createdAt DateTime @default(now())
+
+  pack     DmStickerPack    @relation(fields: [packId], references: [id], onDelete: Cascade)
+  messages DirectMessage[]
+  usage    DmStickerUsage[]
+
+  @@index([packId, sortOrder])
+  @@map("dm_stickers")
+}
+
+// Per-user usage counter that drives the "frequently used" tab (stored server side so it follows the user across devices).
+model DmStickerUsage {
+  userId     String
+  stickerId  String
+  count      Int      @default(0)
+  lastUsedAt DateTime @default(now())
+  user       User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  sticker    DmSticker @relation(fields: [stickerId], references: [id], onDelete: Cascade)
+
+  @@id([userId, stickerId])
+  @@index([userId, lastUsedAt])
+  @@map("dm_sticker_usage")
 }

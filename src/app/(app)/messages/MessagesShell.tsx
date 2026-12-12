@@ -12,6 +12,9 @@ import {
 import DisguiseView from "./DisguiseView"
 import DisguiseSettingsDialog from "./DisguiseSettingsDialog"
 import MessagesClient from "./MessagesClient"
+import StickerManager from "./StickerManager"
+
+type View = "chat" | "stickers"
 
 const ACTIVITY_EVENTS = ["pointerdown", "pointermove", "keydown", "wheel", "touchstart", "touchmove", "scroll"] as const
 
@@ -24,12 +27,19 @@ export default function MessagesShell({
     peerName,
     disguiseEnabled,
     initiallyLocked,
+    isStickerAdmin,
+    initialView,
 }: {
     meId: string
     peerName: string
     disguiseEnabled: boolean
     initiallyLocked: boolean
+    isStickerAdmin: boolean
+    initialView: View
 }) {
+    // The sticker page is a view of this same shell (not a separate route navigation), so switching to it
+    // never counts as "leaving /messages" and never revokes the unlock.
+    const [view, setView] = useState<View>(isStickerAdmin && initialView === "stickers" ? "stickers" : "chat")
     const [enabled, setEnabled] = useState(disguiseEnabled)
     const [locked, setLocked] = useState(disguiseEnabled && initiallyLocked)
     const [settingsOpen, setSettingsOpen] = useState(false)
@@ -71,6 +81,10 @@ export default function MessagesShell({
     }, [])
 
     const onServerLocked = useCallback(() => lock(false), [lock])
+
+    const touchActivity = useCallback(() => {
+        lastActivity.current = Date.now()
+    }, [])
 
     const holdBlur = useCallback(() => {
         blurHoldUntil.current = Date.now() + DM_BLUR_HOLD_MS
@@ -151,14 +165,32 @@ export default function MessagesShell({
 
     return (
         <>
-            <MessagesClient
-                meId={meId}
-                peerName={peerName}
-                disguiseEnabled={enabled}
-                onOpenDisguiseSettings={() => setSettingsOpen(true)}
-                onServerLocked={onServerLocked}
-                onHoldBlur={holdBlur}
-            />
+            {view === "stickers" && isStickerAdmin ? (
+                <StickerManager
+                    disguiseEnabled={enabled}
+                    onBack={() => {
+                        setView("chat")
+                        // Opened through /messages/stickers: the address bar should say /messages again.
+                        if (window.location.pathname.startsWith("/messages/stickers")) {
+                            window.history.replaceState(window.history.state, "", "/messages")
+                        }
+                    }}
+                    onServerLocked={onServerLocked}
+                    onHoldBlur={holdBlur}
+                    onActivity={touchActivity}
+                />
+            ) : (
+                <MessagesClient
+                    meId={meId}
+                    peerName={peerName}
+                    disguiseEnabled={enabled}
+                    onOpenDisguiseSettings={() => setSettingsOpen(true)}
+                    onServerLocked={onServerLocked}
+                    onHoldBlur={holdBlur}
+                    isStickerAdmin={isStickerAdmin}
+                    onOpenStickers={() => setView("stickers")}
+                />
+            )}
             <DisguiseSettingsDialog
                 open={settingsOpen}
                 onOpenChange={setSettingsOpen}

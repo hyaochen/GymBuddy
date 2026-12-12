@@ -3,6 +3,7 @@ import prisma from '@/lib/prisma'
 import { dmNotFound, requireDmUser } from '@/lib/dm-access'
 import { createRateLimiter } from '@/lib/rate-limiter'
 import { notifyDmRecipient } from '@/lib/dm-notify'
+import { recordStickerUse } from '@/lib/sticker-store'
 import { DM_BODY_MAX_CHARS, DM_IMAGE_MAX_BYTES, validateDmImage } from '@/lib/dm-image'
 import {
     DM_WINDOW,
@@ -38,7 +39,8 @@ const rowSelect = {
     callType: true,
     callDurationSec: true,
     callResult: true,
-    replyTo: { select: { id: true, senderId: true, body: true, imageMime: true, createdAt: true } },
+    sticker: { select: { id: true, sha256: true, width: true, height: true } },
+    replyTo: { select: { id: true, senderId: true, body: true, imageMime: true, kind: true, createdAt: true } },
 } as const
 
 function json(data: unknown, status = 200) {
@@ -127,6 +129,7 @@ export async function POST(req: NextRequest) {
     let replyToId: string | null = null
     let ephemeral = false
     let imageBytes: Uint8Array | null = null
+    let stickerId: string | null = null
 
     try {
         const type = req.headers.get('content-type') ?? ''
@@ -147,16 +150,21 @@ export async function POST(req: NextRequest) {
             text = typeof data?.body === 'string' ? data.body : ''
             replyToId = typeof data?.replyToId === 'string' && data.replyToId ? data.replyToId : null
             ephemeral = data?.ephemeral === true
+            stickerId = typeof data?.stickerId === 'string' && data.stickerId ? data.stickerId : null
         }
     } catch {
         return json({ error: '請求內容格式錯誤' }, 400)
     }
 
     text = text.trim()
+    if (stickerId) {
+        text = '' // a sticker message carries no text or image
+        imageBytes = null
+    }
     if (text.length > DM_BODY_MAX_CHARS) {
         return json({ error: `訊息不能超過 ${DM_BODY_MAX_CHARS} 字` }, 400)
     }
-    if (!text && !imageBytes) {
+    if (!text && !imageBytes && !stickerId) {
         return json({ error: '請輸入訊息或選擇圖片' }, 400)
     }
 
@@ -172,6 +180,12 @@ export async function POST(req: NextRequest) {
     }
     await sendLimiter.record(user.id)
 
+    // 410, not 404: the client reads 404 as "locked by disguise".
+    if (stickerId) {
+        const exists = await prisma.dmSticker.findUnique({ where: { id: stickerId }, select: { id: true } })
+        if (!exists) return json({ error: '這個貼圖已不存在' }, 410)
+    }
+
     // A reply must quote a message from this conversation; if it vanished in
     // the meantime the message is still sent and shows "message no longer exists".
     let validReplyId: string | null = null
@@ -180,7 +194,7 @@ export async function POST(req: NextRequest) {
         const quoted = await prisma.directMessage.findFirst({
             where: {
                 id: replyToId,
-                kind: 'text', // call records cannot be quoted
+                kind: { not: 'call' }, // call records cannot be quoted; text, images and stickers can
                 ...visibleSince(clearedAt), // cannot quote what I already cleared
                 OR: [
                     { senderId: user.id, receiverId: peerId },
@@ -202,12 +216,15 @@ export async function POST(req: NextRequest) {
             replyToId: validReplyId,
             isReply: replyToId !== null,
             ephemeral,
+            ...(stickerId ? { kind: 'sticker', stickerId } : {}),
         },
         select: rowSelect,
     })
 
+    if (stickerId) await recordStickerUse(prisma, user.id, stickerId)
+
     // Push carries no message text, only who wrote. Fire and forget.
-    void notifyDmRecipient(peerId, user.id, user.name)
+    void notifyDmRecipient(peerId, user.id, user.name, stickerId ? 'sticker' : 'text')
 
     return json({ message: toMessageDto(created as DmRow, user.id, await getClearedAt(prisma, user.id)) }, 201)
 }

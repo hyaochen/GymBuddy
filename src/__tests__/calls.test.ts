@@ -557,7 +557,7 @@ describe('call records and the chat', () => {
             new NextRequest('http://localhost/api/messages', { method: 'POST', body: JSON.stringify({ body: 'x', replyToId: 'call-record-id' }), headers: { 'Content-Type': 'application/json' } }),
         )
         expect(res.status).toBe(201)
-        expect(mocks.prisma.directMessage.findFirst.mock.calls[0][0].where).toMatchObject({ id: 'call-record-id', kind: 'text' })
+        expect(mocks.prisma.directMessage.findFirst.mock.calls[0][0].where).toMatchObject({ id: 'call-record-id', kind: { not: 'call' } })
         expect(mocks.prisma.directMessage.create.mock.calls[0][0].data.replyToId).toBeNull()
     })
 })

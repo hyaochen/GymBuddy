@@ -1,8 +1,4 @@
-import { notFound } from "next/navigation"
-import prisma from "@/lib/prisma"
-import { requireAuth } from "@/lib/auth"
-import { getDmPeerId, resolveDmLock } from "@/lib/dm-access"
-import MessagesShell from "./MessagesShell"
+import MessagesEntry from "./MessagesEntry"
 
 export const dynamic = "force-dynamic"
 
@@ -10,26 +6,5 @@ export const dynamic = "force-dynamic"
 export const viewport = { interactiveWidget: "resizes-content" as const }
 
 export default async function MessagesPage() {
-    const user = await requireAuth()
-    const peerId = getDmPeerId(user.id)
-    if (!peerId) notFound()
-
-    const peer = await prisma.user.findUnique({
-        where: { id: peerId },
-        select: { name: true, profile: { select: { displayName: true } } },
-    })
-    if (!peer) notFound()
-
-    // Disguise on and no live unlock token: the page is only the shell, no message data is rendered
-    // into the HTML or the RSC payload (messages are fetched by the client after unlocking).
-    const { disguised, locked } = await resolveDmLock(user.id)
-
-    return (
-        <MessagesShell
-            meId={user.id}
-            peerName={peer.profile?.displayName?.trim() || peer.name}
-            disguiseEnabled={disguised}
-            initiallyLocked={locked}
-        />
-    )
+    return <MessagesEntry initialView="chat" />
 }

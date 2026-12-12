@@ -2,13 +2,15 @@
 
 import { useEffect, useRef, useState } from "react"
 import Link from "next/link"
-import { ArrowLeft, Ellipsis, Flame, ImagePlus, Phone, SendHorizontal, Video } from "lucide-react"
+import { ArrowLeft, Ellipsis, Flame, ImagePlus, Phone, SendHorizontal, Smile, Video } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
+import StickerPanel from "./StickerPanel"
 
 const MAX_CHARS = 2000
 const TEXTAREA_MAX_PX = 138
 const KEYBOARD_GAP_PX = 120
+const FAKE_PANEL_PX = 300
 
 interface FakeBubble {
     id: number
@@ -36,6 +38,8 @@ export default function DisguisePhone({
     const [ephemeral, setEphemeral] = useState(false)
     const [notice, setNotice] = useState<string | null>(null)
     const [keyboardOpen, setKeyboardOpen] = useState(false)
+    // The sticker button is part of the look; its panel is a fixed empty frame and nothing is ever fetched or sent.
+    const [fakePanel, setFakePanel] = useState(false)
     const rootRef = useRef<HTMLDivElement>(null)
     const listRef = useRef<HTMLDivElement>(null)
     const textareaRef = useRef<HTMLTextAreaElement>(null)
@@ -158,7 +162,7 @@ export default function DisguisePhone({
             <div
                 className={cn(
                     "flex-shrink-0 border-t border-border bg-background px-3 pt-2 space-y-2",
-                    keyboardOpen ? "pb-2" : "pb-[max(0.5rem,env(safe-area-inset-bottom,0px))]"
+                    keyboardOpen || fakePanel ? "pb-2" : "pb-[max(0.5rem,env(safe-area-inset-bottom,0px))]"
                 )}
             >
                 <div className="flex items-end gap-2">
@@ -183,6 +187,27 @@ export default function DisguisePhone({
                     >
                         <Flame className="h-5 w-5" />
                     </button>
+                    <button
+                        type="button"
+                        aria-label="貼圖"
+                        aria-expanded={fakePanel}
+                        data-testid="sticker-toggle"
+                        onClick={() => {
+                            if (fakePanel) {
+                                setFakePanel(false)
+                                textareaRef.current?.focus()
+                            } else {
+                                textareaRef.current?.blur()
+                                setFakePanel(true)
+                            }
+                        }}
+                        className={cn(
+                            "p-2 rounded-lg transition-colors",
+                            fakePanel ? "bg-muted text-foreground" : "text-muted-foreground hover:text-foreground hover:bg-muted"
+                        )}
+                    >
+                        <Smile className="h-5 w-5" />
+                    </button>
                     <textarea
                         ref={textareaRef}
                         data-testid="disguise-input"
@@ -194,6 +219,7 @@ export default function DisguisePhone({
                                 void send()
                             }
                         }}
+                        onFocus={() => setFakePanel(false)}
                         enterKeyHint="send"
                         rows={1}
                         maxLength={MAX_CHARS}
@@ -215,6 +241,7 @@ export default function DisguisePhone({
                     <p className="text-[11px] text-destructive">閱後即焚已開啟：對方讀取後 30 秒雙方都會消失</p>
                 )}
             </div>
+            {fakePanel && <StickerPanel fake heightPx={FAKE_PANEL_PX} />}
         </div>
     )
 }

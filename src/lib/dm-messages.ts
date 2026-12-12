@@ -1,5 +1,6 @@
 import type { Prisma, PrismaClient } from '@prisma/client'
 import { isCallType, CALL_RESULTS, type CallResult, type CallType } from '@/lib/call-format'
+import { toStickerRef, type StickerRef } from '@/lib/dm-stickers'
 
 /** An ephemeral message disappears this long after the receiver read it. */
 export const EPHEMERAL_TTL_MS = 30_000
@@ -86,6 +87,8 @@ export interface DmReplyDto {
     id: string
     body: string
     hasImage: boolean
+    /** the quoted message is a sticker (shown as "[貼圖]") */
+    isSticker?: boolean
     mine: boolean
 }
 
@@ -99,8 +102,10 @@ export interface DmMessageDto {
     id: string
     mine: boolean
     /** 'call' rows are system records: no quoting, no push, never unread */
-    kind: 'text' | 'call'
+    kind: 'text' | 'call' | 'sticker'
     call: DmCallDto | null
+    /** kind 'sticker' only: null means the sticker was deleted ("sticker removed") */
+    sticker?: StickerRef | null
     body: string
     hasImage: boolean
     ephemeral: boolean
@@ -124,7 +129,8 @@ export interface DmRow {
     callType?: string | null
     callDurationSec?: number | null
     callResult?: string | null
-    replyTo?: { id: string; senderId: string; body: string; imageMime: string | null; createdAt?: Date } | null
+    sticker?: { id: string; sha256: string; width: number; height: number } | null
+    replyTo?: { id: string; senderId: string; body: string; imageMime: string | null; kind?: string; createdAt?: Date } | null
 }
 
 const SNIPPET_LEN = 80
@@ -155,6 +161,7 @@ export function toMessageDto(row: DmRow, meId: string, clearedAt: Date | null = 
                 id: row.replyTo.id,
                 body: row.replyTo.body.slice(0, SNIPPET_LEN),
                 hasImage: row.replyTo.imageMime !== null,
+                ...(row.replyTo.kind === 'sticker' ? { isSticker: true } : {}),
                 mine: row.replyTo.senderId === meId,
             }
         } else {
@@ -165,11 +172,13 @@ export function toMessageDto(row: DmRow, meId: string, clearedAt: Date | null = 
     if (row.kind === 'call' && isCallType(row.callType) && (CALL_RESULTS as readonly string[]).includes(row.callResult ?? '')) {
         call = { type: row.callType, result: row.callResult as CallResult, durationSec: row.callDurationSec ?? 0 }
     }
+    const isSticker = !call && row.kind === 'sticker'
     return {
         id: row.id,
         mine: row.senderId === meId,
-        kind: call ? 'call' : 'text',
+        kind: call ? 'call' : isSticker ? 'sticker' : 'text',
         call,
+        ...(isSticker ? { sticker: row.sticker ? toStickerRef(row.sticker) : null } : {}),
         body: row.body,
         hasImage: row.imageMime !== null,
         ephemeral: row.ephemeral,

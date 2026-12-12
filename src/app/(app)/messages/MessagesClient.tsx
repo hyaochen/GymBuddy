@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react"
 import Link from "next/link"
-import { ArrowLeft, Bell, BellOff, Ellipsis, EyeOff, Flame, ImagePlus, Loader2, Phone, PhoneMissed, Reply, SendHorizontal, Trash2, Video, X } from "lucide-react"
+import { ArrowLeft, Bell, BellOff, Ellipsis, EyeOff, Flame, ImagePlus, Loader2, Phone, PhoneMissed, Reply, SendHorizontal, Smile, Sticker, Trash2, Video, X } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
@@ -20,6 +20,9 @@ import {
 import { useCall } from "@/components/call/CallProvider"
 import { formatCallRecord } from "@/lib/call-format"
 import { classifyGesture, hasReachedThreshold, swipeOffset, swipeProgress } from "@/lib/dm-swipe"
+import type { StickerRef } from "@/lib/dm-stickers"
+import StickerImage, { StickerRemoved } from "./StickerImage"
+import StickerPanel from "./StickerPanel"
 
 interface SwipeState {
     id: string
@@ -40,6 +43,10 @@ const MAX_CHARS = 2000
 const TEXTAREA_MAX_PX = 138
 // iOS keeps the layout viewport and only shrinks the visual one when the keyboard opens.
 const KEYBOARD_GAP_PX = 120
+// The sticker panel is about as tall as the keyboard it replaces; before a keyboard height is known, use this.
+const STICKER_PANEL_DEFAULT_PX = 300
+const STICKER_PANEL_MIN_PX = 240
+const STICKER_PANEL_MAX_PX = 380
 
 interface PollResponse {
     messages: DmMessageDto[]
@@ -51,7 +58,8 @@ function formatTime(iso: string): string {
     return new Date(iso).toLocaleTimeString("zh-TW", { hour: "2-digit", minute: "2-digit", hour12: false })
 }
 
-function replySummary(r: { body: string; hasImage: boolean }): string {
+function replySummary(r: { body: string; hasImage: boolean; isSticker?: boolean; kind?: string }): string {
+    if (r.isSticker || r.kind === "sticker") return "[貼圖]"
     if (r.body) return r.body
     return r.hasImage ? "[圖片]" : ""
 }
@@ -63,6 +71,8 @@ export default function MessagesClient({
     onOpenDisguiseSettings,
     onServerLocked,
     onHoldBlur,
+    isStickerAdmin,
+    onOpenStickers,
 }: {
     meId: string
     peerName: string
@@ -72,6 +82,9 @@ export default function MessagesClient({
     onServerLocked: () => void
     /** The native file chooser is about to blur the window; do not treat that as switching away. */
     onHoldBlur: () => void
+    /** The owner who manages the sticker library sees the menu entry. */
+    isStickerAdmin: boolean
+    onOpenStickers: () => void
 }) {
     const [messages, setMessages] = useState<DmMessageDto[]>([])
     const [loaded, setLoaded] = useState(false)
@@ -90,6 +103,8 @@ export default function MessagesClient({
     const [, setTick] = useState(0)
     const [dmNotify, setDmNotify] = useState<boolean | null>(null)
     const [menuOpen, setMenuOpen] = useState(false)
+    const [stickerOpen, setStickerOpen] = useState(false)
+    const [panelPx, setPanelPx] = useState(STICKER_PANEL_DEFAULT_PX)
     const call = useCall()
     const callBusy = !call || call.phase !== "idle"
 
@@ -258,7 +273,11 @@ export default function MessagesClient({
             if (vv) {
                 root.style.setProperty("--dm-h", `${Math.round(vv.height)}px`)
                 root.style.setProperty("--dm-top", `${Math.round(vv.offsetTop)}px`)
-                setKeyboardOpen(window.innerHeight - vv.height > KEYBOARD_GAP_PX)
+                const kb = window.innerHeight - vv.height
+                setKeyboardOpen(kb > KEYBOARD_GAP_PX)
+                if (kb > KEYBOARD_GAP_PX) {
+                    setPanelPx(Math.min(STICKER_PANEL_MAX_PX, Math.max(STICKER_PANEL_MIN_PX, Math.round(kb))))
+                }
             }
             // iOS may scroll the layout viewport to reveal the focused field; keep it pinned.
             if (window.scrollY !== 0 || window.scrollX !== 0) window.scrollTo(0, 0)
@@ -290,7 +309,23 @@ export default function MessagesClient({
         if (list && stickToBottom.current) list.scrollTop = list.scrollHeight
     }, [text])
 
+    function toggleStickerPanel() {
+        if (stickerOpen) {
+            setStickerOpen(false)
+            textareaRef.current?.focus()
+            return
+        }
+        // Phones: the panel takes the keyboard's place, so drop the keyboard first.
+        textareaRef.current?.blur()
+        setStickerOpen(true)
+        stickToBottom.current = true
+        setTimeout(keepPinnedToBottom, 100)
+        setTimeout(keepPinnedToBottom, 400)
+    }
+
     function onTextareaFocus() {
+        // On phones typing and the panel exclude each other; on wide screens the panel stays.
+        if (window.matchMedia("(max-width: 767px)").matches) setStickerOpen(false)
         stickToBottom.current = true
         // The keyboard animates in; re-pin once it has settled.
         setTimeout(keepPinnedToBottom, 100)
@@ -369,16 +404,47 @@ export default function MessagesClient({
             }
             setText("")
             clearImage()
-            setReplyTo(null)
-            stickToBottom.current = true
-            const sent = data.message as DmMessageDto
-            localSentRef.current.set(sent.id, Date.now())
-            const liveForSent: LiveState = { id: sent.id, readAt: null, replyGone: false }
-            const liveAll: LiveState[] = [
-                ...messagesRef.current.map(m => ({ id: m.id, readAt: m.readAt, replyGone: m.replyTo === "gone" })),
-                liveForSent,
-            ]
-            applyMessages(reconcileMessages(messagesRef.current, [sent], liveAll))
+            acceptSent(data.message as DmMessageDto)
+        } catch {
+            setError("網路異常，請再試一次")
+        } finally {
+            setSending(false)
+        }
+    }
+
+    /** A message the server just stored for me: show it now and protect it from an in-flight poll. */
+    function acceptSent(sent: DmMessageDto) {
+        setReplyTo(null)
+        stickToBottom.current = true
+        localSentRef.current.set(sent.id, Date.now())
+        const liveForSent: LiveState = { id: sent.id, readAt: null, replyGone: false }
+        const liveAll: LiveState[] = [
+            ...messagesRef.current.map(m => ({ id: m.id, readAt: m.readAt, replyGone: m.replyTo === "gone" })),
+            liveForSent,
+        ]
+        applyMessages(reconcileMessages(messagesRef.current, [sent], liveAll))
+    }
+
+    async function sendSticker(sticker: StickerRef) {
+        if (sending) return
+        setSending(true)
+        setError(null)
+        try {
+            const res = await fetch("/api/messages", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ stickerId: sticker.id, replyToId: replyTo?.id ?? undefined, ephemeral }),
+            })
+            const data = await res.json().catch(() => ({}))
+            if (res.status === 404 && disguiseEnabled) {
+                onServerLocked()
+                return
+            }
+            if (!res.ok) {
+                setError(typeof data.error === "string" ? data.error : "傳送失敗，請再試一次")
+                return
+            }
+            acceptSent(data.message as DmMessageDto)
         } catch {
             setError("網路異常，請再試一次")
         } finally {
@@ -592,6 +658,17 @@ export default function MessagesClient({
                                     <Flame className="h-4 w-4" />
                                     焚燒
                                 </button>
+                                {isStickerAdmin && (
+                                    <button
+                                        type="button"
+                                        role="menuitem"
+                                        onClick={() => { setMenuOpen(false); onOpenStickers() }}
+                                        className="flex w-full items-center gap-2 px-3 py-3 text-sm hover:bg-muted"
+                                    >
+                                        <Sticker className="h-4 w-4" />
+                                        貼圖管理
+                                    </button>
+                                )}
                                 <button
                                     type="button"
                                     role="menuitem"
@@ -658,8 +735,12 @@ export default function MessagesClient({
                                 onPointerCancel={e => endSwipe(e, true)}
                                 onLostPointerCapture={e => { if (e.target === e.currentTarget) endSwipe(e, true) }}
                                 className={cn(
-                                    "relative max-w-[80%] rounded-2xl px-3 py-2 text-sm cursor-pointer transition-shadow touch-pan-y",
-                                    m.mine ? "bg-primary text-primary-foreground rounded-br-sm" : "bg-muted text-foreground rounded-bl-sm",
+                                    "relative max-w-[80%] text-sm cursor-pointer transition-shadow touch-pan-y",
+                                    m.kind === "sticker"
+                                        ? cn("flex flex-col rounded-2xl", m.mine ? "items-end" : "items-start")
+                                        : m.mine
+                                            ? "rounded-2xl px-3 py-2 bg-primary text-primary-foreground rounded-br-sm"
+                                            : "rounded-2xl px-3 py-2 bg-muted text-foreground rounded-bl-sm",
                                     highlightId === m.id && "ring-2 ring-ring"
                                 )}
                             >
@@ -672,7 +753,9 @@ export default function MessagesClient({
                                         }}
                                         className={cn(
                                             "mb-1.5 rounded-lg border-l-2 px-2 py-1 text-xs",
-                                            m.mine ? "border-primary-foreground/60 bg-black/15" : "border-primary bg-background/50"
+                                            m.kind === "sticker"
+                                                ? "border-primary bg-muted text-foreground"
+                                                : m.mine ? "border-primary-foreground/60 bg-black/15" : "border-primary bg-background/50"
                                         )}
                                     >
                                         {m.replyTo === "gone" ? (
@@ -685,6 +768,7 @@ export default function MessagesClient({
                                         )}
                                     </div>
                                 )}
+                                {m.kind === "sticker" && (m.sticker ? <StickerImage sticker={m.sticker} onLoad={keepPinnedToBottom} /> : <StickerRemoved />)}
                                 {m.hasImage && (
                                     // eslint-disable-next-line @next/next/no-img-element
                                     <img
@@ -736,7 +820,7 @@ export default function MessagesClient({
             <div
                 className={cn(
                     "flex-shrink-0 border-t border-border bg-background px-3 pt-2 space-y-2 md:pb-2",
-                    keyboardOpen ? "pb-2" : "pb-[max(0.5rem,env(safe-area-inset-bottom,0px))]"
+                    keyboardOpen || stickerOpen ? "pb-2" : "pb-[max(0.5rem,env(safe-area-inset-bottom,0px))]"
                 )}
             >
                 {replyTo && (
@@ -792,6 +876,19 @@ export default function MessagesClient({
                     >
                         <Flame className="h-5 w-5" />
                     </button>
+                    <button
+                        type="button"
+                        aria-label="貼圖"
+                        aria-expanded={stickerOpen}
+                        data-testid="sticker-toggle"
+                        onClick={toggleStickerPanel}
+                        className={cn(
+                            "p-2 rounded-lg transition-colors",
+                            stickerOpen ? "bg-muted text-foreground" : "text-muted-foreground hover:text-foreground hover:bg-muted"
+                        )}
+                    >
+                        <Smile className="h-5 w-5" />
+                    </button>
                     <textarea
                         ref={textareaRef}
                         value={text}
@@ -824,6 +921,10 @@ export default function MessagesClient({
                     <p className="text-[11px] text-destructive">閱後即焚已開啟：對方讀取後 30 秒雙方都會消失</p>
                 )}
             </div>
+
+            {stickerOpen && (
+                <StickerPanel heightPx={panelPx} disabled={sending} onPick={s => void sendSticker(s)} onServerLocked={onServerLocked} />
+            )}
 
             {/* Burn confirmation */}
             <Dialog open={burnOpen} onOpenChange={o => { if (!burning) setBurnOpen(o) }}>
