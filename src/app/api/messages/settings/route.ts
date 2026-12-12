@@ -8,6 +8,8 @@ const NO_STORE = { 'Cache-Control': 'private, no-store' }
 export async function GET() {
     const guard = await requireDmUser()
     if (guard instanceof NextResponse) return guard
+    // Locked: a fixed answer, the stored setting is not read.
+    if (guard.locked) return NextResponse.json({ dmNotify: true }, { headers: NO_STORE })
     const profile = await prisma.userProfile.findUnique({
         where: { userId: guard.user.id },
         select: { dmNotify: true },
@@ -19,6 +21,7 @@ export async function GET() {
 export async function PUT(req: NextRequest) {
     const guard = await requireDmUser()
     if (guard instanceof NextResponse) return guard
+    if (guard.locked) return NextResponse.json({ error: 'Not found' }, { status: 404, headers: NO_STORE })
     let body: { dmNotify?: unknown }
     try {
         body = await req.json()

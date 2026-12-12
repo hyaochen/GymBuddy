@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react"
 import Link from "next/link"
-import { ArrowLeft, Bell, BellOff, Ellipsis, Flame, ImagePlus, Loader2, Phone, PhoneMissed, Reply, SendHorizontal, Trash2, Video, X } from "lucide-react"
+import { ArrowLeft, Bell, BellOff, Ellipsis, EyeOff, Flame, ImagePlus, Loader2, Phone, PhoneMissed, Reply, SendHorizontal, Trash2, Video, X } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
@@ -56,7 +56,23 @@ function replySummary(r: { body: string; hasImage: boolean }): string {
     return r.hasImage ? "[圖片]" : ""
 }
 
-export default function MessagesClient({ meId, peerName }: { meId: string; peerName: string }) {
+export default function MessagesClient({
+    meId,
+    peerName,
+    disguiseEnabled,
+    onOpenDisguiseSettings,
+    onServerLocked,
+    onHoldBlur,
+}: {
+    meId: string
+    peerName: string
+    disguiseEnabled: boolean
+    onOpenDisguiseSettings: () => void
+    /** The server answered as if locked (token expired, revoked elsewhere): go back to the disguise. */
+    onServerLocked: () => void
+    /** The native file chooser is about to blur the window; do not treat that as switching away. */
+    onHoldBlur: () => void
+}) {
     const [messages, setMessages] = useState<DmMessageDto[]>([])
     const [loaded, setLoaded] = useState(false)
     const [text, setText] = useState("")
@@ -153,6 +169,10 @@ export default function MessagesClient({ meId, peerName }: { meId: string; peerN
             if (since !== null) qs.set("since", String(since))
             if (visible) qs.set("visible", "1")
             const res = await fetch(`/api/messages?${qs.toString()}`, { cache: "no-store" })
+            if (res.headers.get("X-DM-Locked") === "1") {
+                onServerLocked()
+                return
+            }
             if (!res.ok) return
             const data = (await res.json()) as PollResponse
             clockOffset.current = data.now - Date.now()
@@ -176,7 +196,7 @@ export default function MessagesClient({ meId, peerName }: { meId: string; peerN
         } finally {
             pollingRef.current = false
         }
-    }, [applyMessages])
+    }, [applyMessages, onServerLocked])
 
     // Poll every 3s; pause while the page is hidden, catch up when it returns.
     useEffect(() => {
@@ -339,6 +359,10 @@ export default function MessagesClient({ meId, peerName }: { meId: string; peerN
             if (image) form.set("image", image)
             const res = await fetch("/api/messages", { method: "POST", body: form })
             const data = await res.json().catch(() => ({}))
+            if (res.status === 404 && disguiseEnabled) {
+                onServerLocked()
+                return
+            }
             if (!res.ok) {
                 setError(typeof data.error === "string" ? data.error : "傳送失敗，請再試一次")
                 return
@@ -534,7 +558,7 @@ export default function MessagesClient({ meId, peerName }: { meId: string; peerN
                     <Flame className="h-4 w-4" />
                     焚燒
                 </button>
-                <div className="relative sm:hidden">
+                <div className="relative">
                     <button
                         type="button"
                         aria-label="更多"
@@ -554,7 +578,7 @@ export default function MessagesClient({ meId, peerName }: { meId: string; peerN
                                     role="menuitem"
                                     disabled={dmNotify === null}
                                     onClick={() => { setMenuOpen(false); void toggleNotify() }}
-                                    className="flex w-full items-center gap-2 px-3 py-3 text-sm hover:bg-muted disabled:opacity-40"
+                                    className="flex w-full items-center gap-2 px-3 py-3 text-sm hover:bg-muted disabled:opacity-40 sm:hidden"
                                 >
                                     {dmNotify === false ? <BellOff className="h-4 w-4" /> : <Bell className="h-4 w-4 text-primary" />}
                                     {dmNotify === false ? "私訊通知：關" : "私訊通知：開"}
@@ -563,10 +587,19 @@ export default function MessagesClient({ meId, peerName }: { meId: string; peerN
                                     type="button"
                                     role="menuitem"
                                     onClick={() => { setMenuOpen(false); setBurnOpen(true) }}
-                                    className="flex w-full items-center gap-2 px-3 py-3 text-sm text-destructive hover:bg-destructive/10"
+                                    className="flex w-full items-center gap-2 px-3 py-3 text-sm text-destructive hover:bg-destructive/10 sm:hidden"
                                 >
                                     <Flame className="h-4 w-4" />
                                     焚燒
+                                </button>
+                                <button
+                                    type="button"
+                                    role="menuitem"
+                                    onClick={() => { setMenuOpen(false); onOpenDisguiseSettings() }}
+                                    className="flex w-full items-center gap-2 px-3 py-3 text-sm hover:bg-muted"
+                                >
+                                    <EyeOff className="h-4 w-4" />
+                                    偽裝設定
                                 </button>
                             </div>
                         </>
@@ -737,7 +770,10 @@ export default function MessagesClient({ meId, peerName }: { meId: string; peerN
                     <button
                         type="button"
                         aria-label="選擇圖片"
-                        onClick={() => fileRef.current?.click()}
+                        onClick={() => {
+                            if (disguiseEnabled) onHoldBlur()
+                            fileRef.current?.click()
+                        }}
                         className="p-2 rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted"
                     >
                         <ImagePlus className="h-5 w-5" />

@@ -40,6 +40,16 @@ export interface ActiveCall {
     acceptedAt: number | null
     connectedAt: number | null
     ringAcked: boolean
+    /**
+     * The callee is in disguise mode and locked: nothing is ever delivered to them (no ring, no push),
+     * while the caller sees an ordinary unanswered call that ends as "missed" after the ring timeout.
+     */
+    silent: boolean
+}
+
+export interface HandleOptions {
+    /** Only used for a new invite: the callee must not be told about it. */
+    silentCallee?: boolean
 }
 
 export type CallEventType = 'offer' | 'answer' | 'ice' | 'ringing' | 'accept' | 'ended'
@@ -132,6 +142,13 @@ export class CallHub {
         }
     }
 
+    /** Is this person on the live call and allowed to see its signalling? A silent callee is not. */
+    isParticipant(userId: string): boolean {
+        const call = this.active
+        if (!call) return false
+        return call.callerId === userId || (call.calleeId === userId && !call.silent)
+    }
+
     hasSubscriber(userId: string): boolean {
         return (this.listeners.get(userId)?.size ?? 0) > 0
     }
@@ -148,15 +165,15 @@ export class CallHub {
         return id ? q.filter(e => e.callId === id) : []
     }
 
-    handle(userId: string, peerId: string, sig: Signal): HandleResult {
+    handle(userId: string, peerId: string, sig: Signal, opts: HandleOptions = {}): HandleResult {
         this.touch(userId)
         this.sweepStale()
-        if (sig.type === 'offer') return this.onOffer(userId, peerId, sig)
+        if (sig.type === 'offer') return this.onOffer(userId, peerId, sig, opts)
 
         const call = this.active
         if (!call || !sig.callId || sig.callId !== call.id) return bad(409, 'no-call')
         const isCaller = call.callerId === userId
-        const isCallee = call.calleeId === userId
+        const isCallee = call.calleeId === userId && !call.silent
         if (!isCaller && !isCallee) return bad(409, 'no-call')
         const other = isCaller ? call.calleeId : call.callerId
 
@@ -224,7 +241,7 @@ export class CallHub {
         this.prune()
     }
 
-    private onOffer(userId: string, peerId: string, sig: Signal): HandleResult {
+    private onOffer(userId: string, peerId: string, sig: Signal, opts: HandleOptions): HandleResult {
         if (!sig.sdp || !this.sdpOk(sig.sdp, 'offer')) return bad(400, 'bad-sdp')
         const call = this.active
 
@@ -251,13 +268,14 @@ export class CallHub {
             acceptedAt: null,
             connectedAt: null,
             ringAcked: false,
+            silent: opts.silentCallee === true,
         }
         this.active = created
         this.ringTimer = setTimeout(() => {
             if (this.active?.id === created.id && created.phase === 'ringing') this.end(created, 'missed')
         }, this.ringMs)
         this.emit(created, 'offer', userId, peerId, { callType: created.type, sdp: sig.sdp })
-        this.opts.onInvite?.(created)
+        if (!created.silent) this.opts.onInvite?.(created)
         return ok({ callId: created.id })
     }
 
@@ -282,6 +300,8 @@ export class CallHub {
     }
 
     private emit(call: ActiveCall, type: CallEventType, from: string, to: string, data?: Record<string, unknown>): void {
+        // A silent callee never hears about the call, not even that it ended.
+        if (call.silent && to === call.calleeId) return
         const ev: CallEvent = { seq: ++this.seq, callId: call.id, type, from, to, ts: Date.now(), data }
         let q = this.queues.get(to)
         if (!q) {

@@ -1,6 +1,8 @@
 import prisma from '@/lib/prisma'
 import { sendPushToMany } from '@/lib/push-scheduler'
 import { canNotify } from '@/lib/social-privacy'
+import { isDisguised } from '@/lib/dm-disguise'
+import { NEUTRAL_PUSH_BODY, NEUTRAL_PUSH_TITLE } from '@/lib/dm-neutral-push'
 
 /**
  * Push a "new message" notice to the recipient. Respects both the social
@@ -15,6 +17,11 @@ export async function notifyDmRecipient(recipientId: string, senderId: string, s
         })
         if (recipient && recipient.dmNotify === false) return false
         if (!(await canNotify(recipientId))) return false
+        // Disguise mode: a generic notice, no name, no text. Tapping it opens /messages, which starts disguised.
+        if (await isDisguised(recipientId)) {
+            await sendPushToMany([recipientId], NEUTRAL_PUSH_TITLE, NEUTRAL_PUSH_BODY, 'dm')
+            return true
+        }
         const sender = await prisma.userProfile.findUnique({
             where: { userId: senderId },
             select: { displayName: true },

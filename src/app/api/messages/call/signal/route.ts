@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
-import { requireDmUser } from '@/lib/dm-access'
+import { dmNotFound, requireDmUser } from '@/lib/dm-access'
+import { isLockedEverywhere } from '@/lib/dm-disguise'
 import { createRateLimiter } from '@/lib/rate-limiter'
 import { getCallHub } from '@/lib/call-service'
 import { SIGNAL_TYPES, type Signal, type SignalType } from '@/lib/call-hub'
@@ -18,6 +19,9 @@ export async function POST(req: NextRequest) {
     const guard = await requireDmUser()
     if (guard instanceof NextResponse) return guard
     const { user, peerId } = guard
+    const hub = getCallHub()
+    // Locked: no new calls and nothing else, except hanging up / renegotiating a call this person is already on.
+    if (guard.locked && !hub.isParticipant(user.id)) return dmNotFound()
 
     const declared = Number(req.headers.get('content-length') ?? '0')
     if (declared > MAX_BODY_BYTES) return NextResponse.json({ ok: false, error: 'too-large' }, { status: 413, headers: NO_STORE })
@@ -60,6 +64,8 @@ export async function POST(req: NextRequest) {
         candidate: raw.candidate,
     }
 
-    const result = getCallHub().handle(user.id, peerId, sig)
+    // A callee in disguise mode with no unlocked device is never rung; the caller just sees an unanswered call.
+    const silentCallee = isNewInvite ? await isLockedEverywhere(peerId) : false
+    const result = hub.handle(user.id, peerId, sig, { silentCallee })
     return NextResponse.json(result.body, { status: result.status, headers: NO_STORE })
 }

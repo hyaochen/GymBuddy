@@ -78,6 +78,7 @@ const db = vi.hoisted(() => {
                 return {}
             }),
         },
+        dmDisguise: { findUnique: vi.fn(async () => null) },
         $transaction: async (fn: (t: unknown) => unknown) => fn(prisma),
     }
     return { state, prisma, getCurrentUser: vi.fn() }

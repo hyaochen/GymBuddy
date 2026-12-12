@@ -7,6 +7,8 @@ const mocks = vi.hoisted(() => ({
     prisma: {
         directMessage: { create: vi.fn(), deleteMany: vi.fn(), findFirst: vi.fn(), findMany: vi.fn(), updateMany: vi.fn() },
         dmClear: { findUnique: vi.fn(), upsert: vi.fn() },
+        dmDisguise: { findUnique: vi.fn() },
+        dmDisguiseToken: { findFirst: vi.fn() },
         user: { findUnique: vi.fn() },
         userProfile: { findUnique: vi.fn() },
         $transaction: vi.fn(),

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { requireDmUser } from '@/lib/dm-access'
+import { hasValidUnlock } from '@/lib/dm-disguise'
 import { getCallHub } from '@/lib/call-service'
 import type { CallEvent } from '@/lib/call-hub'
 
@@ -28,7 +29,19 @@ export async function GET(req: NextRequest) {
     const hub = getCallHub()
     const lastId = parseLastId(req)
 
+    // Locked (disguise on, no unlock token): nothing is delivered and presence is not reported,
+    // except for a call this person is already on (so hanging up still works after coming back).
+    const allowedNow = async (): Promise<boolean> => {
+        if (hub.isParticipant(user.id)) return true
+        if (!guard.disguised) return true
+        return hasValidUnlock(user.id, guard.token)
+    }
+    const allowed = !guard.locked || hub.isParticipant(user.id)
+
     if (req.nextUrl.searchParams.get('poll') === '1') {
+        if (!allowed) {
+            return NextResponse.json({ events: [], lastSeq: lastId ?? 0 }, { headers: { 'Cache-Control': 'private, no-store' } })
+        }
         hub.touch(user.id)
         const events = hub.replay(user.id, lastId).map(wire)
         return NextResponse.json(
@@ -55,12 +68,17 @@ export async function GET(req: NextRequest) {
 
             // Padding-free: the first bytes flush immediately so proxies see a live stream.
             write('retry: 2000\n: connected\n\n')
-            const unsubscribe = hub.subscribe(user.id, send)
-            for (const ev of hub.replay(user.id, lastId)) send(ev)
+            // A locked stream stays open and silent: no subscription, no presence.
+            const unsubscribe = allowed ? hub.subscribe(user.id, send) : () => undefined
+            if (allowed) for (const ev of hub.replay(user.id, lastId)) send(ev)
 
             const hb = setInterval(() => {
-                hub.touch(user.id)
+                if (allowed) hub.touch(user.id)
                 write(': hb\n\n')
+                // Unlock state changed (unlocked, locked, expired): end the stream, the browser reconnects in the new mode.
+                void allowedNow().then(now => {
+                    if (now !== allowed) cleanup()
+                }, () => undefined)
             }, HEARTBEAT_MS)
 
             cleanup = () => {

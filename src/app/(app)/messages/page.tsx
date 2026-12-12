@@ -1,8 +1,8 @@
 import { notFound } from "next/navigation"
 import prisma from "@/lib/prisma"
 import { requireAuth } from "@/lib/auth"
-import { getDmPeerId } from "@/lib/dm-access"
-import MessagesClient from "./MessagesClient"
+import { getDmPeerId, resolveDmLock } from "@/lib/dm-access"
+import MessagesShell from "./MessagesShell"
 
 export const dynamic = "force-dynamic"
 
@@ -20,10 +20,16 @@ export default async function MessagesPage() {
     })
     if (!peer) notFound()
 
+    // Disguise on and no live unlock token: the page is only the shell, no message data is rendered
+    // into the HTML or the RSC payload (messages are fetched by the client after unlocking).
+    const { disguised, locked } = await resolveDmLock(user.id)
+
     return (
-        <MessagesClient
+        <MessagesShell
             meId={user.id}
             peerName={peer.profile?.displayName?.trim() || peer.name}
+            disguiseEnabled={disguised}
+            initiallyLocked={locked}
         />
     )
 }

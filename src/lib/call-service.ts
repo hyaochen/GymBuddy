@@ -1,6 +1,8 @@
 import prisma from '@/lib/prisma'
 import { sendPushToMany } from '@/lib/push-scheduler'
 import { canNotify } from '@/lib/social-privacy'
+import { isDisguised } from '@/lib/dm-disguise'
+import { NEUTRAL_PUSH_BODY, NEUTRAL_PUSH_TITLE } from '@/lib/dm-neutral-push'
 import { CallHub, RING_TIMEOUT_MS, type ActiveCall, type BusyInfo, type EndedInfo } from '@/lib/call-hub'
 
 /** The app has no fixed push-delay requirement; give a visible client a moment to ack before pushing. */
@@ -25,6 +27,11 @@ async function pushIncoming(call: ActiveCall): Promise<void> {
     try {
         // Call pushes ignore dmNotify (owner decision) but honour the social switch.
         if (!(await canNotify(call.calleeId))) return
+        if (await isDisguised(call.calleeId)) {
+            // Unlocked on some device but not looking at the app: still nothing identifying in the notice.
+            await sendPushToMany([call.calleeId], NEUTRAL_PUSH_TITLE, NEUTRAL_PUSH_BODY, 'call')
+            return
+        }
         const who = await displayNameOf(call.callerId)
         const title = call.type === 'video' ? `${who} 視訊來電` : `${who} 來電`
         await sendPushToMany([call.calleeId], title, '', 'call')

@@ -11,6 +11,7 @@ import {
     type CallUiState,
 } from "@/lib/call-state"
 import { Ringtone } from "@/lib/call-ringtone"
+import { DM_LOCKED_EVENT, DM_UNLOCKED_EVENT } from "@/lib/dm-lock-events"
 import CallOverlay from "./CallOverlay"
 
 export interface CallContextValue {
@@ -672,9 +673,16 @@ export default function CallProvider({
             if (s.phase === "idle") closeCallNotifications()
         }
 
+        // The chat locked or unlocked: reopen the stream so the server serves it in the new mode.
+        const onLockChange = () => connect()
+
         connect()
         document.addEventListener("visibilitychange", onVisible)
+        window.addEventListener(DM_LOCKED_EVENT, onLockChange)
+        window.addEventListener(DM_UNLOCKED_EVENT, onLockChange)
         return () => {
+            window.removeEventListener(DM_LOCKED_EVENT, onLockChange)
+            window.removeEventListener(DM_UNLOCKED_EVENT, onLockChange)
             stopped = true
             es?.close()
             stopPolling()

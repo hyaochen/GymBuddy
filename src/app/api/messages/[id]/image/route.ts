@@ -9,6 +9,7 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
     const guard = await requireDmUser()
     if (guard instanceof NextResponse) return guard
     const { user, peerId } = guard
+    if (guard.locked) return dmNotFound()
 
     await sweepEphemeral(prisma)
     await sweepCleared(prisma, user.id, peerId)

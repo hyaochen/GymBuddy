@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
             create: vi.fn(),
         },
         dmClear: { findUnique: vi.fn(), upsert: vi.fn() },
+        dmDisguise: { findUnique: vi.fn() },
         userProfile: { findUnique: vi.fn() },
         $transaction: vi.fn(),
     },

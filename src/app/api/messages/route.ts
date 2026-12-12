@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import prisma from '@/lib/prisma'
-import { requireDmUser } from '@/lib/dm-access'
+import { dmNotFound, requireDmUser } from '@/lib/dm-access'
 import { createRateLimiter } from '@/lib/rate-limiter'
 import { notifyDmRecipient } from '@/lib/dm-notify'
 import { DM_BODY_MAX_CHARS, DM_IMAGE_MAX_BYTES, validateDmImage } from '@/lib/dm-image'
@@ -51,6 +51,13 @@ export async function GET(req: NextRequest) {
     const { user, peerId } = guard
 
     const now = new Date()
+    // Disguised and locked: the same shape as a conversation nobody ever wrote in, nothing real, no side effects.
+    if (guard.locked) {
+        return NextResponse.json(
+            { messages: [], live: [], now: now.getTime() },
+            { headers: { ...NO_STORE, 'X-DM-Locked': '1' } },
+        )
+    }
     await sweepEphemeral(prisma, now)
     await sweepCleared(prisma, user.id, peerId)
     // My own clear point only; the peer's is never read into the response.
@@ -109,6 +116,7 @@ export async function POST(req: NextRequest) {
     const guard = await requireDmUser()
     if (guard instanceof NextResponse) return guard
     const { user, peerId } = guard
+    if (guard.locked) return dmNotFound() // locked writes are refused outright, nothing is stored
 
     const declared = Number(req.headers.get('content-length') ?? '0')
     if (declared > DM_IMAGE_MAX_BYTES + 64 * 1024) {
@@ -209,6 +217,7 @@ export async function DELETE() {
     const guard = await requireDmUser()
     if (guard instanceof NextResponse) return guard
     const { user, peerId } = guard
+    if (guard.locked) return dmNotFound()
     await burnConversation(prisma, user.id, peerId)
     return json({ ok: true })
 }
