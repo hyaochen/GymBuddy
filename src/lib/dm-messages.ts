@@ -207,3 +207,30 @@ export function reconcileMessages(
     merged.sort((x, y) => (x.createdAt === y.createdAt ? (x.id < y.id ? -1 : 1) : x.createdAt < y.createdAt ? -1 : 1))
     return merged.slice(-DM_WINDOW)
 }
+
+// How far behind the server cursor an incremental poll reaches back. Rows are re-fetched and
+// merged by id, so overlap is harmless; it covers rows whose commit lands after `now` was taken.
+export const POLL_OVERLAP_MS = 10_000
+
+/** `since` for the next poll. Null (no cursor yet) means "fetch the latest window". */
+export function pollSince(cursor: number | null): number | null {
+    return cursor === null ? null : Math.max(0, cursor - POLL_OVERLAP_MS)
+}
+
+/**
+ * Next cursor after a poll. It only ever follows what the server reported (its clock, never the
+ * client's, and never a message this client just sent), and never moves backwards. If the server
+ * truncated the batch, resume from the last row it returned instead of jumping to `now`.
+ */
+export function nextPollCursor(
+    prev: number | null,
+    serverNow: number,
+    incoming: Array<{ createdAt: string }>,
+    truncated = false,
+): number {
+    let next = serverNow
+    if (truncated && incoming.length > 0) {
+        next = Math.min(serverNow, new Date(incoming[incoming.length - 1].createdAt).getTime())
+    }
+    return prev === null ? next : Math.max(prev, next)
+}

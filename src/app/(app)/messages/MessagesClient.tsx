@@ -11,6 +11,8 @@ import {
     DM_WINDOW,
     EPHEMERAL_TTL_MS,
     isEphemeralExpired,
+    nextPollCursor,
+    pollSince,
     reconcileMessages,
     type DmMessageDto,
     type LiveState,
@@ -107,6 +109,10 @@ export default function MessagesClient({ meId, peerName }: { meId: string; peerN
     const stickToBottom = useRef(true)
     const fileRef = useRef<HTMLInputElement>(null)
     const pollingRef = useRef(false)
+    // Server-clock cursor: only ever advanced from poll responses, never from our own sends.
+    const cursorRef = useRef<number | null>(null)
+    // Ids this client just created, with the time they were added (guards against an in-flight poll).
+    const localSentRef = useRef<Map<string, number>>(new Map())
     const rootRef = useRef<HTMLDivElement>(null)
     const textareaRef = useRef<HTMLTextAreaElement>(null)
     const [keyboardOpen, setKeyboardOpen] = useState(false)
@@ -140,8 +146,8 @@ export default function MessagesClient({ meId, peerName }: { meId: string; peerN
         if (pollingRef.current) return
         pollingRef.current = true
         try {
-            const current = messagesRef.current
-            const since = current.length > 0 ? Math.max(...current.map(m => new Date(m.createdAt).getTime())) : null
+            const startedAt = Date.now()
+            const since = pollSince(cursorRef.current)
             const visible = document.visibilityState === "visible"
             const qs = new URLSearchParams()
             if (since !== null) qs.set("since", String(since))
@@ -150,8 +156,19 @@ export default function MessagesClient({ meId, peerName }: { meId: string; peerN
             if (!res.ok) return
             const data = (await res.json()) as PollResponse
             clockOffset.current = data.now - Date.now()
-            // Re-read the ref: a send may have landed while this request was in flight.
-            const merged = reconcileMessages(messagesRef.current, data.messages, data.live)
+            cursorRef.current = nextPollCursor(cursorRef.current, data.now, data.messages, since !== null && data.messages.length >= DM_WINDOW)
+            // Re-read the ref: a send may have landed while this request was in flight. Such a message is
+            // missing from this response's `live`, so keep it alive explicitly.
+            const liveIds = new Set(data.live.map(l => l.id))
+            const keep: LiveState[] = []
+            for (const m of messagesRef.current) {
+                const addedAt = localSentRef.current.get(m.id)
+                if (addedAt !== undefined && addedAt >= startedAt - 1000 && !liveIds.has(m.id)) {
+                    keep.push({ id: m.id, readAt: m.readAt, replyGone: m.replyTo === "gone" })
+                }
+            }
+            for (const [id, t] of localSentRef.current) if (t < startedAt - 60_000) localSentRef.current.delete(id)
+            const merged = reconcileMessages(messagesRef.current, data.messages, [...data.live, ...keep])
             applyMessages(merged)
             setLoaded(true)
         } catch {
@@ -331,6 +348,7 @@ export default function MessagesClient({ meId, peerName }: { meId: string; peerN
             setReplyTo(null)
             stickToBottom.current = true
             const sent = data.message as DmMessageDto
+            localSentRef.current.set(sent.id, Date.now())
             const liveForSent: LiveState = { id: sent.id, readAt: null, replyGone: false }
             const liveAll: LiveState[] = [
                 ...messagesRef.current.map(m => ({ id: m.id, readAt: m.readAt, replyGone: m.replyTo === "gone" })),
@@ -773,7 +791,7 @@ export default function MessagesClient({ meId, peerName }: { meId: string; peerN
 
             {/* Burn confirmation */}
             <Dialog open={burnOpen} onOpenChange={o => { if (!burning) setBurnOpen(o) }}>
-                <DialogContent>
+                <DialogContent className="max-w-[420px]">
                     <DialogHeader>
                         <DialogTitle>焚燒</DialogTitle>
                         <DialogDescription>
