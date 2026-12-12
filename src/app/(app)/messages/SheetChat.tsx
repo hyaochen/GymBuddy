@@ -7,17 +7,20 @@ import { cn } from "@/lib/utils"
 import { useForcedTitle } from "@/lib/use-forced-title"
 import { useCall } from "@/components/call/CallProvider"
 import { compressImageForDm } from "@/lib/dm-client-image"
-import { DM_WINDOW, EPHEMERAL_TTL_MS, type DmMessageDto } from "@/lib/dm-messages"
+import { DM_WINDOW, type DmMessageDto } from "@/lib/dm-messages"
+import { PASTE_MULTI_NOTICE, getPasteImages } from "@/lib/dm-paste"
+import { CHAT_COLS_KEY, defaultChatWidths, loadColWidths, saveColWidths } from "@/lib/sheet-cols"
+import { joinNotes, quoteSummary, rowNotes } from "@/lib/sheet-notes"
 import type { StickerRef } from "@/lib/dm-stickers"
 import { formatCallDuration } from "@/lib/call-format"
 import { MenuBar, SheetLogo, SheetTabs, SheetToolbar, type MenuDef } from "./sheet-chrome"
+import { ColResizeHandle } from "./sheet-resize"
 import StickerImage from "./StickerImage"
 import StickerPanel from "./StickerPanel"
 import { DM_MAX_CHARS, useDmChat } from "./useDmChat"
 
 const FILE_TITLE = "工作紀錄"
 const MIN_ROWS = 34
-const REPLY_NOTE_CHARS = 24
 
 // Plain grid icon, no brand colours or marks.
 const NEUTRAL_FAVICON =
@@ -26,6 +29,21 @@ const NEUTRAL_FAVICON =
         "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect x='3' y='2' width='26' height='28' rx='4' fill='#4f46e5'/><path d='M9 10h14M9 16h14M9 22h14M15 7v18' stroke='white' stroke-width='2' fill='none'/></svg>",
     )
 
+const COL_LABELS = ["A", "B", "C", "D"] as const
+
+const HELP_ITEMS: [string, string][] = [
+    ["送出", "在最後一列的 C 格輸入文字，按 Enter 送出；Shift+Enter 換行。也可以在上方公式列輸入。"],
+    ["回覆", "在某一列按右鍵選「回覆」，或在該列連按兩下，或先點選該列再從「編輯」選「回覆所選列」。回覆中公式列左側會顯示引用內容，按 Esc 或按旁邊的 x 取消。"],
+    ["插入圖片與貼圖", "從「插入」選單選「圖片」或「貼圖」。內容格裡的 [圖片]、[貼圖] 可以點開預覽。"],
+    ["備註欄", "D 欄會標示自己送出的每一列是「未讀」還是「已讀」，以及回覆對象與自動清除倒數。"],
+    ["清除工作表", "「編輯」選單 > 「清除工作表」，只會清空自己這一側的內容，無法復原。"],
+    ["自動清除", "「資料」選單 > 「自動清除已讀列」。開啟後新送出的列在對方看過約 30 秒後自動清除。"],
+    ["通話", "「工具」選單 > 「語音會議」或「視訊會議」。"],
+    ["欄寬", "拖曳欄標頭之間的分隔線可以調整欄寬，下次開啟會沿用。"],
+    ["切換視窗", "切到其他視窗或分頁、或閒置約 3 分鐘，畫面會自動換成另一份一般工作表。"],
+    ["回到工作表", "在任一格輸入你的關鍵字並按 Enter。"],
+]
+
 type Pop = { kind: "image" | "sticker"; id: string; left: number; top: number }
 
 function cellTime(iso: string): string {
@@ -33,18 +51,6 @@ function cellTime(iso: string): string {
     const hh = String(d.getHours()).padStart(2, "0")
     const mm = String(d.getMinutes()).padStart(2, "0")
     return `${d.getMonth() + 1}/${d.getDate()} ${hh}:${mm}`
-}
-
-function clip(text: string, n: number): string {
-    const chars = Array.from(text.replace(/\s+/g, " ").trim())
-    return chars.length > n ? `${chars.slice(0, n).join("")}...` : chars.join("")
-}
-
-/** What a quoted message looks like in a note or in the formula bar. */
-function quoteSummary(r: { body: string; hasImage: boolean; isSticker?: boolean }): string {
-    if (r.isSticker) return "[貼圖]"
-    if (r.body) return clip(r.body, REPLY_NOTE_CHARS)
-    return r.hasImage ? "[圖片]" : ""
 }
 
 /** Call records in plain meeting words (no call, phone or chat words on the sheet). */
@@ -100,6 +106,13 @@ export default function SheetChat({
     const [burnOpen, setBurnOpen] = useState(false)
     const [stickerOpen, setStickerOpen] = useState(false)
     const [uploading, setUploading] = useState(false)
+    const [helpOpen, setHelpOpen] = useState(false)
+    const [paste, setPaste] = useState<{ file: File; url: string } | null>(null)
+    const [widths, setWidths] = useState<number[]>(() =>
+        typeof window === "undefined" ? [110, 100, 480, 300] : (loadColWidths(CHAT_COLS_KEY, 4) ?? defaultChatWidths(window.innerWidth)),
+    )
+    const widthsRef = useRef(widths)
+    widthsRef.current = widths
 
     const scrollRef = useRef<HTMLDivElement>(null)
     const inputRowRef = useRef<HTMLTableRowElement>(null)
@@ -110,6 +123,10 @@ export default function SheetChat({
     const focusInput = useCallback(() => {
         setSel("input")
         requestAnimationFrame(() => cellInput.current?.focus({ preventScroll: true }))
+        // A re-render (new row arriving, selection change) can land between the click and the focus: try once more.
+        setTimeout(() => {
+            if (cellInput.current && document.activeElement !== cellInput.current) cellInput.current.focus({ preventScroll: true })
+        }, 120)
     }, [])
 
     const handleSent = useCallback(() => {
@@ -164,10 +181,36 @@ export default function SheetChat({
         if (await chat.sendMessage(draft, null)) setDraft("")
     }
 
+    function onPasteImage(e: React.ClipboardEvent<HTMLTextAreaElement>) {
+        const imgs = getPasteImages(e.clipboardData)
+        if (imgs.length === 0) return
+        e.preventDefault()
+        setError(imgs.length > 1 ? PASTE_MULTI_NOTICE : null)
+        setPaste({ file: imgs[0], url: URL.createObjectURL(imgs[0]) })
+    }
+
+    function closePaste() {
+        setPaste(p => {
+            if (p) URL.revokeObjectURL(p.url)
+            return null
+        })
+    }
+
+    async function insertPasted() {
+        const file = paste?.file
+        closePaste()
+        if (file) await sendImageFile(file)
+        focusInput()
+    }
+
     async function onPickImage(e: React.ChangeEvent<HTMLInputElement>) {
         const file = e.target.files?.[0]
         e.target.value = ""
         if (!file) return
+        await sendImageFile(file)
+    }
+
+    async function sendImageFile(file: File) {
         setError(null)
         setUploading(true)
         try {
@@ -200,10 +243,32 @@ export default function SheetChat({
     }
 
     function startReply(m: DmMessageDto) {
+        if (m.kind === "call") return
         setReplyTo(m)
         setMenu(null)
+        setPop(null)
+        stickToBottom.current = true
         focusInput()
     }
+
+    // Esc cancels a reply from anywhere, unless a dialog is open (it handles Esc itself).
+    useEffect(() => {
+        if (!replyTo) return
+        const onKey = (e: KeyboardEvent) => {
+            if (e.key === "Escape" && !zoom && !stickerOpen && !burnOpen && !helpOpen && !paste) setReplyTo(null)
+        }
+        window.addEventListener("keydown", onKey)
+        return () => window.removeEventListener("keydown", onKey)
+    }, [replyTo, zoom, stickerOpen, burnOpen, helpOpen, paste, setReplyTo])
+
+    useEffect(() => {
+        if (!paste) return
+        const onKey = (e: KeyboardEvent) => {
+            if (e.key === "Escape") closePaste()
+        }
+        window.addEventListener("keydown", onKey)
+        return () => window.removeEventListener("keydown", onKey)
+    }, [paste])
 
     function copyText(m: DmMessageDto) {
         setMenu(null)
@@ -219,6 +284,13 @@ export default function SheetChat({
         setPop(p => (p && p.id === id && p.kind === kind ? null : { kind, id, left: Math.min(r.left, window.innerWidth - 300), top }))
     }
 
+    const composeRowNo = messages.length + 2
+    const fillerRows = Math.max(0, MIN_ROWS - composeRowNo)
+    const selIndex = sel === "input" ? -1 : messages.findIndex(m => m.id === sel)
+    const selRowNo = selIndex >= 0 ? selIndex + 2 : composeRowNo
+    const selMsg = selIndex >= 0 ? messages[selIndex] : null
+    const replyable = selMsg && selMsg.kind !== "call" ? selMsg : null
+
     const menus: MenuDef[] = useMemo(
         () => [
             {
@@ -232,7 +304,11 @@ export default function SheetChat({
             },
             {
                 label: "編輯",
-                items: [{ label: "清除工作表", onClick: () => setBurnOpen(true) }],
+                items: [
+                    { label: "回覆所選列", disabled: !replyable, onClick: () => { if (replyable) startReply(replyable) } },
+                    "sep" as const,
+                    { label: "清除工作表", onClick: () => setBurnOpen(true) },
+                ],
             },
             { label: "檢視" },
             {
@@ -257,17 +333,12 @@ export default function SheetChat({
                     { label: "視訊會議", disabled: callBusy, onClick: () => call?.startCall("video") },
                 ],
             },
-            { label: "說明" },
+            { label: "說明", items: [{ label: "使用說明", onClick: () => setHelpOpen(true) }] },
         ],
         // eslint-disable-next-line react-hooks/exhaustive-deps
-        [isStickerAdmin, ephemeral, dmNotify, callBusy, call, onOpenDisguiseSettings, onOpenStickers],
+        [isStickerAdmin, ephemeral, dmNotify, callBusy, call, onOpenDisguiseSettings, onOpenStickers, replyable],
     )
 
-    const composeRowNo = messages.length + 2
-    const fillerRows = Math.max(0, MIN_ROWS - composeRowNo)
-    const selIndex = sel === "input" ? -1 : messages.findIndex(m => m.id === sel)
-    const selRowNo = selIndex >= 0 ? selIndex + 2 : composeRowNo
-    const selMsg = selIndex >= 0 ? messages[selIndex] : null
     const barValue = selMsg ? selMsg.body || (selMsg.hasImage ? "[圖片]" : selMsg.kind === "sticker" ? "[貼圖]" : "") : draft
 
     const rowHead = (n: number, active: boolean) => (
@@ -345,6 +416,7 @@ export default function SheetChat({
                     readOnly={!!selMsg}
                     onChange={e => setDraft(e.target.value)}
                     onKeyDown={selMsg ? undefined : onComposeKeyDown}
+                    onPaste={selMsg ? undefined : onPasteImage}
                     onFocus={() => { if (selMsg) focusInput() }}
                     maxLength={DM_MAX_CHARS}
                     autoComplete="off"
@@ -355,18 +427,21 @@ export default function SheetChat({
 
             {/* Grid */}
             <div ref={scrollRef} onScroll={onScroll} className="min-h-0 flex-1 overflow-auto bg-white" data-testid="sheet-scroll">
-                <table className="w-full min-w-[900px] table-fixed border-separate border-spacing-0">
+                <table
+                    className="w-full table-fixed border-separate border-spacing-0"
+                    style={{ minWidth: 44 + widths.reduce((a, b) => a + b, 0) + 64 }}
+                >
                     <colgroup>
                         <col style={{ width: 44 }} />
-                        <col style={{ width: 112 }} />
-                        <col style={{ width: 96 }} />
+                        {widths.map((w, i) => (
+                            <col key={i} style={{ width: w }} />
+                        ))}
                         <col />
-                        <col style={{ width: 260 }} />
                     </colgroup>
                     <thead>
                         <tr>
                             <th className="sticky left-0 top-0 z-30 h-6 border-b border-r border-slate-300 bg-slate-100" />
-                            {["A", "B", "C", "D"].map((l, i) => (
+                            {COL_LABELS.map((l, i) => (
                                 <th
                                     key={l}
                                     className={cn(
@@ -375,8 +450,15 @@ export default function SheetChat({
                                     )}
                                 >
                                     {l}
+                                    <ColResizeHandle
+                                        width={widths[i]}
+                                        label={l}
+                                        onResize={w => setWidths(ws => ws.map((x, j) => (j === i ? w : x)))}
+                                        onEnd={() => saveColWidths(CHAT_COLS_KEY, widthsRef.current)}
+                                    />
                                 </th>
                             ))}
+                            <th className="sticky top-0 z-20 h-6 border-b border-r border-slate-300 bg-slate-100 font-normal text-slate-600">E</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -387,11 +469,12 @@ export default function SheetChat({
                                     {h}
                                 </td>
                             ))}
+                            <td className="border-b border-r border-slate-200 bg-slate-50" />
                         </tr>
                         {!loaded && (
                             <tr>
                                 {rowHead(2, false)}
-                                <td colSpan={4} className="border-b border-r border-slate-200 px-2 leading-6 text-slate-400">
+                                <td colSpan={5} className="border-b border-r border-slate-200 px-2 leading-6 text-slate-400">
                                     <Loader2 className="inline h-3.5 w-3.5 animate-spin" />
                                 </td>
                             </tr>
@@ -399,7 +482,7 @@ export default function SheetChat({
                         {messages.length >= DM_WINDOW && (
                             <tr>
                                 {rowHead(2, false)}
-                                <td colSpan={4} className="border-b border-r border-slate-200 px-2 leading-6 text-slate-400">
+                                <td colSpan={5} className="border-b border-r border-slate-200 px-2 leading-6 text-slate-400">
                                     僅顯示最近 {DM_WINDOW} 列
                                 </td>
                             </tr>
@@ -407,16 +490,7 @@ export default function SheetChat({
                         {messages.map((m, i) => {
                             const rowNo = i + 2
                             const active = sel === m.id
-                            const remaining =
-                                m.ephemeral && m.readAt
-                                    ? Math.max(0, Math.ceil((new Date(m.readAt).getTime() + EPHEMERAL_TTL_MS - (Date.now() + clockOffset.current)) / 1000))
-                                    : null
-                            const lastMine = [...messages].reverse().find(x => x.mine && x.kind !== "call")?.id === m.id
-                            const notes: string[] = []
-                            if (m.replyTo === "gone") notes.push("回覆：(已不存在)")
-                            else if (m.replyTo) notes.push(`回覆：${quoteSummary(m.replyTo)}`)
-                            if (m.ephemeral) notes.push(remaining !== null ? `自動清除 ${remaining}s` : "自動清除")
-                            if (m.mine && lastMine && m.readAt) notes.push("已讀")
+                            const notes = rowNotes(m, Date.now() + clockOffset.current)
                             const isCall = m.kind === "call" && m.call
                             return (
                                 <tr
@@ -430,6 +504,10 @@ export default function SheetChat({
                                         setSel(m.id)
                                         setPop(null)
                                         if (!isCall) setMenu({ x: e.clientX, y: e.clientY, id: m.id })
+                                    }}
+                                    onDoubleClick={e => {
+                                        if (isCall || (e.target as HTMLElement).closest("button")) return
+                                        startReply(m)
                                     }}
                                     className={active ? "bg-indigo-50" : undefined}
                                 >
@@ -472,9 +550,10 @@ export default function SheetChat({
                                             </>
                                         )}
                                     </td>
-                                    <td className="border-b border-r border-slate-200 px-2 align-top text-xs leading-6 text-slate-500" data-testid="cell-note">
-                                        {notes.join("；")}
+                                    <td className="break-words border-b border-r border-slate-200 px-2 align-top text-xs leading-6 text-slate-500" data-testid="cell-note">
+                                        {joinNotes(notes)}
                                     </td>
+                                    <td className="border-b border-r border-slate-200" />
                                 </tr>
                             )
                         })}
@@ -499,6 +578,7 @@ export default function SheetChat({
                                     maxLength={DM_MAX_CHARS}
                                     onChange={e => setDraft(e.target.value)}
                                     onKeyDown={onComposeKeyDown}
+                                    onPaste={onPasteImage}
                                     onFocus={() => setSel("input")}
                                     autoComplete="off"
                                     spellCheck={false}
@@ -507,13 +587,25 @@ export default function SheetChat({
                                 />
                             </td>
                             <td className="border-b border-r border-slate-200 px-2 text-xs leading-6 text-slate-400">
-                                {sending || uploading ? <Loader2 className="inline h-3.5 w-3.5 animate-spin" /> : ""}
+                                {sending || uploading ? (
+                                    <span data-testid="note-sending" className="text-slate-500">
+                                        <Loader2 className="mr-1 inline h-3.5 w-3.5 animate-spin" />
+                                        傳送中
+                                    </span>
+                                ) : error && draft.trim() ? (
+                                    <button type="button" data-testid="note-retry" onClick={() => void send()} className="text-red-600 underline decoration-dotted underline-offset-2">
+                                        傳送失敗，點此重試
+                                    </button>
+                                ) : (
+                                    ""
+                                )}
                             </td>
+                            <td className="border-b border-r border-slate-200" />
                         </tr>
                         {Array.from({ length: fillerRows }).map((_, i) => (
                             <tr key={i} aria-hidden="true">
                                 {rowHead(composeRowNo + 1 + i, false)}
-                                {[0, 1, 2, 3].map(c => (
+                                {[0, 1, 2, 3, 4].map(c => (
                                     <td key={c} className="h-6 border-b border-r border-slate-200" />
                                 ))}
                             </tr>
@@ -624,6 +716,61 @@ export default function SheetChat({
                             </button>
                         </div>
                         <StickerPanel sheet heightPx={288} disabled={sending} onPick={s => void pickSticker(s)} onServerLocked={onServerLocked} />
+                    </div>
+                </div>
+            )}
+
+            {/* Pasted picture: confirm before inserting */}
+            {paste && (
+                <div className="fixed inset-0 z-[62] flex items-center justify-center bg-slate-900/30" onMouseDown={closePaste}>
+                    <div
+                        role="dialog"
+                        aria-label="插入圖片"
+                        data-testid="paste-dialog"
+                        onMouseDown={e => e.stopPropagation()}
+                        className="flex w-[420px] max-w-[90vw] flex-col overflow-hidden rounded-md border border-slate-300 bg-white shadow-2xl"
+                    >
+                        <div className="border-b border-slate-200 bg-slate-50 px-3 py-2 font-medium">插入圖片</div>
+                        <div className="flex items-center justify-center bg-slate-50 p-3">
+                            {/* eslint-disable-next-line @next/next/no-img-element */}
+                            <img data-testid="paste-thumb" src={paste.url} alt="預覽圖片" className="max-h-60 max-w-full object-contain" />
+                        </div>
+                        <div className="flex justify-end gap-2 border-t border-slate-200 px-3 py-2">
+                            <button type="button" data-testid="paste-cancel" onClick={closePaste} className="rounded px-3 py-1.5 text-slate-700 hover:bg-slate-100">
+                                取消
+                            </button>
+                            <button type="button" autoFocus data-testid="paste-insert" onClick={() => void insertPasted()} className="rounded bg-indigo-600 px-3 py-1.5 text-white hover:bg-indigo-500">
+                                插入
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
+
+            {/* Help > How to use */}
+            {helpOpen && (
+                <div className="fixed inset-0 z-[62] flex items-center justify-center bg-slate-900/30" onMouseDown={() => setHelpOpen(false)}>
+                    <div
+                        role="dialog"
+                        aria-label="使用說明"
+                        data-testid="help-dialog"
+                        onMouseDown={e => e.stopPropagation()}
+                        className="flex max-h-[85vh] w-[560px] max-w-[92vw] flex-col overflow-hidden rounded-md border border-slate-300 bg-white shadow-2xl"
+                    >
+                        <div className="flex items-center justify-between border-b border-slate-200 bg-slate-50 px-3 py-2">
+                            <span className="font-medium">使用說明</span>
+                            <button type="button" aria-label="關閉" onClick={() => setHelpOpen(false)} className="rounded p-1 text-slate-600 hover:bg-slate-200">
+                                <X className="h-4 w-4" />
+                            </button>
+                        </div>
+                        <dl className="space-y-2 overflow-auto px-4 py-3 text-[13px] leading-6">
+                            {HELP_ITEMS.map(([t, d]) => (
+                                <div key={t}>
+                                    <dt className="font-semibold text-slate-900">{t}</dt>
+                                    <dd className="text-slate-700">{d}</dd>
+                                </div>
+                            ))}
+                        </dl>
                     </div>
                 </div>
             )}

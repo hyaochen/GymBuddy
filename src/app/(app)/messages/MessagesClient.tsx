@@ -7,6 +7,7 @@ import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { compressImageForDm } from "@/lib/dm-client-image"
+import { PASTE_MULTI_NOTICE, getPasteImages } from "@/lib/dm-paste"
 import { DM_WINDOW, EPHEMERAL_TTL_MS, type DmMessageDto } from "@/lib/dm-messages"
 import { useCall } from "@/components/call/CallProvider"
 import { formatCallRecord } from "@/lib/call-format"
@@ -220,18 +221,31 @@ export default function MessagesClient({
         }
     }, [imagePreview])
 
-    async function onPickImage(e: React.ChangeEvent<HTMLInputElement>) {
-        const file = e.target.files?.[0]
-        e.target.value = ""
-        if (!file) return
+    async function attachImage(file: File, notice?: string) {
         setError(null)
         try {
             const compressed = await compressImageForDm(file)
             setImage(compressed)
             setImagePreview(URL.createObjectURL(compressed))
+            if (notice) setError(notice)
         } catch (err) {
             setError(err instanceof Error ? err.message : "無法處理圖片")
         }
+    }
+
+    async function onPickImage(e: React.ChangeEvent<HTMLInputElement>) {
+        const file = e.target.files?.[0]
+        e.target.value = ""
+        if (!file) return
+        await attachImage(file)
+    }
+
+    // Pasted picture: same thumbnail-then-send flow as picking one. Plain text pastes as usual.
+    function onPasteImage(e: React.ClipboardEvent<HTMLTextAreaElement>) {
+        const imgs = getPasteImages(e.clipboardData)
+        if (imgs.length === 0) return
+        e.preventDefault()
+        void attachImage(imgs[0], imgs.length > 1 ? PASTE_MULTI_NOTICE : undefined)
     }
 
     function clearImage() {
@@ -686,6 +700,7 @@ export default function MessagesClient({
                             }
                         }}
                         onFocus={onTextareaFocus}
+                        onPaste={onPasteImage}
                         enterKeyHint="send"
                         rows={1}
                         maxLength={MAX_CHARS}

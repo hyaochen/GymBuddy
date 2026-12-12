@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import { SHEET_COLS, SHEET_ROWS, cellKey, colLabel, displayValue } from "@/lib/disguise-sheet"
 import { nextSheet, type SheetData } from "@/lib/sheet-templates"
+import { ColResizeHandle } from "./sheet-resize"
 import { MENU_LABELS, MenuBar, SheetLogo, SheetTabs, SheetToolbar } from "./sheet-chrome"
 
 const COL_W = 96
@@ -43,6 +44,7 @@ function SheetBody({ data, onSubmitText }: { data: SheetData; onSubmitText: (tex
     const [sel, setSel] = useState<Sel>({ col: 0, row: 0 })
     const [draft, setDraft] = useState<string | null>(null)
     const [title, setTitle] = useState(data.title)
+    const [colW, setColW] = useState<number[]>(() => Array.from({ length: SHEET_COLS }, () => COL_W))
     const cellInput = useRef<HTMLInputElement>(null)
     const cellsRef = useRef(cells)
     useEffect(() => {
@@ -196,7 +198,7 @@ function SheetBody({ data, onSubmitText }: { data: SheetData; onSubmitText: (tex
             <div className="min-h-0 flex-1 overflow-auto bg-white" data-testid="sheet-scroll">
                 <div
                     className="relative grid w-max select-none"
-                    style={{ gridTemplateColumns: `${HEAD_W}px repeat(${SHEET_COLS}, ${COL_W}px)` }}
+                    style={{ gridTemplateColumns: `${HEAD_W}px ${colW.map(w => `${w}px`).join(" ")}` }}
                 >
                     <div className="sticky left-0 top-0 z-20 border-b border-r border-slate-300 bg-slate-100" style={{ height: ROW_H }} />
                     {Array.from({ length: SHEET_COLS }).map((_, c) => (
@@ -206,6 +208,11 @@ function SheetBody({ data, onSubmitText }: { data: SheetData; onSubmitText: (tex
                             style={{ height: ROW_H }}
                         >
                             {colLabel(c)}
+                            <ColResizeHandle
+                                width={colW[c]}
+                                label={colLabel(c)}
+                                onResize={w => setColW(ws => ws.map((x, j) => (j === c ? w : x)))}
+                            />
                         </div>
                     ))}
                     {Array.from({ length: SHEET_ROWS }).map((_, r) => (
