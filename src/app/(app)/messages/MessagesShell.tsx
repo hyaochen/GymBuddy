@@ -10,13 +10,82 @@ import {
     shouldIdleLock,
 } from "@/lib/dm-lock-events"
 import { useIsDesktop } from "@/lib/use-is-desktop"
+import { loadDmView, saveDmView, type DmViewMode } from "@/lib/dm-view-pref"
 import DisguiseView from "./DisguiseView"
 import DisguiseSettingsDialog from "./DisguiseSettingsDialog"
 import MessagesClient from "./MessagesClient"
 import SheetChat from "./SheetChat"
 import StickerManager from "./StickerManager"
+import { useDmChat } from "./useDmChat"
 
 type View = "chat" | "stickers"
+
+/**
+ * The real conversation. Mounted only while unlocked, so locking drops it (state, polling) from memory.
+ * It owns the single chat state and hands it to whichever view is showing, so switching between the
+ * spreadsheet and the ordinary chat never refetches or loses a message.
+ */
+function RealChat({
+    meId,
+    peerName,
+    disguiseEnabled,
+    desktopDisguise,
+    viewMode,
+    onChangeView,
+    onOpenDisguiseSettings,
+    onServerLocked,
+    onHoldBlur,
+    isStickerAdmin,
+    onOpenStickers,
+}: {
+    meId: string
+    peerName: string
+    disguiseEnabled: boolean
+    desktopDisguise: boolean
+    viewMode: DmViewMode
+    onChangeView: (m: DmViewMode) => void
+    onOpenDisguiseSettings: () => void
+    onServerLocked: () => void
+    onHoldBlur: () => void
+    isStickerAdmin: boolean
+    onOpenStickers: () => void
+}) {
+    const sentRef = useRef<(() => void) | null>(null)
+    const onSent = useCallback(() => sentRef.current?.(), [])
+    const chat = useDmChat({ meId, disguiseEnabled, onServerLocked, onSent })
+    if (desktopDisguise && viewMode === "sheet") {
+        return (
+            <SheetChat
+                meId={meId}
+                peerName={peerName}
+                onOpenDisguiseSettings={onOpenDisguiseSettings}
+                onServerLocked={onServerLocked}
+                onHoldBlur={onHoldBlur}
+                isStickerAdmin={isStickerAdmin}
+                onOpenStickers={onOpenStickers}
+                chat={chat}
+                sentRef={sentRef}
+                onSwitchToChat={() => onChangeView("chat")}
+            />
+        )
+    }
+    return (
+        <MessagesClient
+            meId={meId}
+            peerName={peerName}
+            disguiseEnabled={disguiseEnabled}
+            onOpenDisguiseSettings={onOpenDisguiseSettings}
+            onServerLocked={onServerLocked}
+            onHoldBlur={onHoldBlur}
+            isStickerAdmin={isStickerAdmin}
+            onOpenStickers={onOpenStickers}
+            chat={chat}
+            sentRef={sentRef}
+            fullscreen={desktopDisguise}
+            onSwitchToSheet={desktopDisguise ? () => onChangeView("sheet") : undefined}
+        />
+    )
+}
 
 const ACTIVITY_EVENTS = ["pointerdown", "pointermove", "keydown", "wheel", "touchstart", "touchmove", "scroll"] as const
 
@@ -49,7 +118,19 @@ export default function MessagesShell({
     const call = useCall()
     const isDesktop = useIsDesktop()
     // Desktop with disguise on: the real conversation is a spreadsheet too.
-    const sheetMode = enabled && isDesktop
+    const desktopDisguise = enabled && isDesktop
+    // Which view the unlocked desktop disguise shows. Default sheet; the saved choice is read after mount
+    // (the server render cannot know it) and only holds "sheet" or "chat", never any content.
+    const [viewMode, setViewMode] = useState<DmViewMode>("sheet")
+    useEffect(() => {
+        setViewMode(loadDmView())
+    }, [])
+    const changeView = useCallback((m: DmViewMode) => {
+        setViewMode(m)
+        saveDmView(m)
+    }, [])
+    // The sheet-styled call UI and settings dialog only go with the spreadsheet (or the fake sheet while locked).
+    const sheetMode = desktopDisguise && (locked || viewMode === "sheet")
     const setCallSheetMode = call?.setSheetMode
     useEffect(() => {
         setCallSheetMode?.(sheetMode ? (locked ? "locked" : "open") : null)
@@ -190,21 +271,14 @@ export default function MessagesShell({
                     onHoldBlur={holdBlur}
                     onActivity={touchActivity}
                 />
-            ) : sheetMode ? (
-                <SheetChat
-                    meId={meId}
-                    peerName={peerName}
-                    onOpenDisguiseSettings={() => setSettingsOpen(true)}
-                    onServerLocked={onServerLocked}
-                    onHoldBlur={holdBlur}
-                    isStickerAdmin={isStickerAdmin}
-                    onOpenStickers={() => setView("stickers")}
-                />
             ) : (
-                <MessagesClient
+                <RealChat
                     meId={meId}
                     peerName={peerName}
                     disguiseEnabled={enabled}
+                    desktopDisguise={desktopDisguise}
+                    viewMode={viewMode}
+                    onChangeView={changeView}
                     onOpenDisguiseSettings={() => setSettingsOpen(true)}
                     onServerLocked={onServerLocked}
                     onHoldBlur={holdBlur}

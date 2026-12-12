@@ -1,10 +1,10 @@
 "use client"
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from "react"
 import { useRouter } from "next/navigation"
 import { Loader2, Settings, X } from "lucide-react"
 import { cn } from "@/lib/utils"
-import { useForcedTitle } from "@/lib/use-forced-title"
+import { NEUTRAL_FILE_TITLE, useNeutralTab } from "@/lib/use-neutral-tab"
 import { useCall } from "@/components/call/CallProvider"
 import { compressImageForDm } from "@/lib/dm-client-image"
 import { DM_WINDOW, type DmMessageDto } from "@/lib/dm-messages"
@@ -23,17 +23,10 @@ import StickerSuggestions from "./StickerSuggestions"
 import { RichText } from "./InlineSticker"
 import { useStickerLibrary } from "./useStickerLibrary"
 import { useStickerCompose } from "./useStickerCompose"
-import { DM_MAX_CHARS, useDmChat } from "./useDmChat"
+import { DM_MAX_CHARS, type DmChat } from "./useDmChat"
 
-const FILE_TITLE = "工作紀錄"
+const FILE_TITLE = NEUTRAL_FILE_TITLE
 const MIN_ROWS = 34
-
-// Plain grid icon, no brand colours or marks.
-const NEUTRAL_FAVICON =
-    "data:image/svg+xml;utf8," +
-    encodeURIComponent(
-        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect x='3' y='2' width='26' height='28' rx='4' fill='#4f46e5'/><path d='M9 10h14M9 16h14M9 22h14M15 7v18' stroke='white' stroke-width='2' fill='none'/></svg>",
-    )
 
 const COL_LABELS = ["A", "B", "C", "D"] as const
 
@@ -91,6 +84,9 @@ export default function SheetChat({
     onHoldBlur,
     isStickerAdmin,
     onOpenStickers,
+    chat,
+    sentRef,
+    onSwitchToChat,
 }: {
     meId: string
     peerName: string
@@ -99,6 +95,10 @@ export default function SheetChat({
     onHoldBlur: () => void
     isStickerAdmin: boolean
     onOpenStickers: () => void
+    /** The one shared conversation state (owned by the parent so switching views keeps it). */
+    chat: DmChat
+    sentRef: MutableRefObject<(() => void) | null>
+    onSwitchToChat: () => void
 }) {
     const router = useRouter()
     const call = useCall()
@@ -144,7 +144,12 @@ export default function SheetChat({
         focusInput()
     }, [focusInput])
 
-    const chat = useDmChat({ meId, disguiseEnabled: true, onServerLocked, onSent: handleSent })
+    useEffect(() => {
+        sentRef.current = handleSent
+        return () => {
+            if (sentRef.current === handleSent) sentRef.current = null
+        }
+    }, [sentRef, handleSent])
     const { messages, loaded, replyTo, setReplyTo, ephemeral, toggleEphemeral, sending, error, setError, burning, dmNotify, toggleNotify, clockOffset } = chat
     const stickerLib = useStickerLibrary(chat.usageVersion, onServerLocked)
     const insertInline = useCallback((s: StickerRef) => (barActive ? barRef : cellRef).current?.insertSticker(s), [barActive])
@@ -157,15 +162,7 @@ export default function SheetChat({
     })
 
     // Neutral tab title and icon for as long as the real sheet is on screen.
-    useForcedTitle(FILE_TITLE)
-    useEffect(() => {
-        const links = Array.from(document.querySelectorAll<HTMLLinkElement>('link[rel~="icon"]'))
-        const prevHrefs = links.map(l => l.href)
-        for (const l of links) l.href = NEUTRAL_FAVICON
-        return () => {
-            links.forEach((l, i) => { l.href = prevHrefs[i] })
-        }
-    }, [])
+    useNeutralTab()
 
     // The page itself must not scroll under the full-screen sheet.
     useEffect(() => {
@@ -337,7 +334,7 @@ export default function SheetChat({
                     { label: "清除工作表", onClick: () => setBurnOpen(true) },
                 ],
             },
-            { label: "檢視" },
+            { label: "檢視", items: [{ label: "對話框檢視", onClick: onSwitchToChat }] },
             {
                 label: "插入",
                 items: [
@@ -363,7 +360,7 @@ export default function SheetChat({
             { label: "說明", items: [{ label: "使用說明", onClick: () => setHelpOpen(true) }] },
         ],
         // eslint-disable-next-line react-hooks/exhaustive-deps
-        [isStickerAdmin, ephemeral, dmNotify, callBusy, call, onOpenDisguiseSettings, onOpenStickers, replyable],
+        [isStickerAdmin, ephemeral, dmNotify, callBusy, call, onOpenDisguiseSettings, onOpenStickers, onSwitchToChat, replyable],
     )
 
     const barSelBody = selMsg ? selMsg.body || (selMsg.hasImage ? "[圖片]" : selMsg.kind === "sticker" ? "[貼圖]" : "") : ""

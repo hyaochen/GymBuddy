@@ -299,3 +299,5 @@ export function useDmChat({
         burn,
     }
 }
+
+export type DmChat = ReturnType<typeof useDmChat>

@@ -1,8 +1,8 @@
 "use client"
 
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useRef, useState, type MutableRefObject } from "react"
 import Link from "next/link"
-import { ArrowLeft, Bell, BellOff, Ellipsis, EyeOff, Flame, ImagePlus, Loader2, Phone, PhoneMissed, Reply, SendHorizontal, Smile, Sticker, Trash2, Video, X } from "lucide-react"
+import { ArrowLeft, Bell, BellOff, Ellipsis, EyeOff, Flame, ImagePlus, Loader2, Phone, PhoneMissed, Reply, SendHorizontal, Sheet, Smile, Sticker, Trash2, Video, X } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
@@ -20,7 +20,8 @@ import StickerSuggestions from "./StickerSuggestions"
 import { RichText } from "./InlineSticker"
 import { useStickerLibrary } from "./useStickerLibrary"
 import { useStickerCompose } from "./useStickerCompose"
-import { DM_MAX_CHARS, useDmChat } from "./useDmChat"
+import { DM_MAX_CHARS, type DmChat } from "./useDmChat"
+import { useNeutralTab } from "@/lib/use-neutral-tab"
 
 interface SwipeState {
     id: string
@@ -53,6 +54,11 @@ function replySummary(r: { body: string; hasImage: boolean; isSticker?: boolean;
     return r.hasImage ? "[圖片]" : ""
 }
 
+function NeutralTab() {
+    useNeutralTab()
+    return null
+}
+
 export default function MessagesClient({
     meId,
     peerName,
@@ -62,6 +68,10 @@ export default function MessagesClient({
     onHoldBlur,
     isStickerAdmin,
     onOpenStickers,
+    chat,
+    sentRef,
+    fullscreen = false,
+    onSwitchToSheet,
 }: {
     meId: string
     peerName: string
@@ -74,6 +84,13 @@ export default function MessagesClient({
     /** The owner who manages the sticker library sees the menu entry. */
     isStickerAdmin: boolean
     onOpenStickers: () => void
+    /** The one shared conversation state (owned by the parent so switching views keeps it). */
+    chat: DmChat
+    sentRef: MutableRefObject<(() => void) | null>
+    /** Disguised desktop: cover the whole window (no app navigation) and keep the neutral tab title. */
+    fullscreen?: boolean
+    /** Disguised desktop only: switch back to the spreadsheet view. */
+    onSwitchToSheet?: () => void
 }) {
     const [image, setImage] = useState<File | null>(null)
     const [imagePreview, setImagePreview] = useState<string | null>(null)
@@ -111,7 +128,13 @@ export default function MessagesClient({
         sendSticker,
         burn: burnChat,
         usageVersion,
-    } = useDmChat({ meId, disguiseEnabled, onServerLocked, onSent: handleSent })
+    } = chat
+    useEffect(() => {
+        sentRef.current = handleSent
+        return () => {
+            if (sentRef.current === handleSent) sentRef.current = null
+        }
+    }, [sentRef, handleSent])
     const stickerLib = useStickerLibrary(usageVersion, onServerLocked)
     const { composerRef, text, setText, setComposing, matches, dismissSuggestions, pickSticker } = useStickerCompose({
         library: stickerLib.library,
@@ -374,8 +397,15 @@ export default function MessagesClient({
     return (
         <div
             ref={rootRef}
-            className="fixed inset-x-0 z-[45] top-[var(--dm-top,0px)] h-[var(--dm-h,100dvh)] flex flex-col overflow-hidden bg-background md:static md:z-auto md:top-auto md:h-[calc(100dvh-3.5625rem)] md:-my-4"
+            data-testid={fullscreen ? "chat-fullscreen" : undefined}
+            className={cn(
+                "flex flex-col overflow-hidden bg-background",
+                fullscreen
+                    ? "fixed inset-0 z-[45]"
+                    : "fixed inset-x-0 z-[45] top-[var(--dm-top,0px)] h-[var(--dm-h,100dvh)] md:static md:z-auto md:top-auto md:h-[calc(100dvh-3.5625rem)] md:-my-4"
+            )}
         >
+            {fullscreen && <NeutralTab />}
             {/* Header */}
             <div className="flex flex-shrink-0 items-center gap-2 px-3 py-2 border-b border-border bg-background">
                 <Link href="/social" aria-label="返回社交" className="p-2 -ml-1 rounded-lg text-muted-foreground hover:text-foreground">
@@ -426,6 +456,18 @@ export default function MessagesClient({
                     <Flame className="h-4 w-4" />
                     焚燒
                 </button>
+                {onSwitchToSheet && (
+                    <button
+                        type="button"
+                        aria-label="試算表檢視"
+                        title="試算表檢視"
+                        data-testid="switch-to-sheet"
+                        onClick={onSwitchToSheet}
+                        className="p-2 rounded-lg text-muted-foreground/70 hover:bg-muted hover:text-foreground"
+                    >
+                        <Sheet className="h-5 w-5" />
+                    </button>
+                )}
                 <div className="relative">
                     <button
                         type="button"
@@ -469,6 +511,17 @@ export default function MessagesClient({
                                     >
                                         <Sticker className="h-4 w-4" />
                                         貼圖管理
+                                    </button>
+                                )}
+                                {onSwitchToSheet && (
+                                    <button
+                                        type="button"
+                                        role="menuitem"
+                                        onClick={() => { setMenuOpen(false); onSwitchToSheet() }}
+                                        className="flex w-full items-center gap-2 px-3 py-3 text-sm hover:bg-muted"
+                                    >
+                                        <Sheet className="h-4 w-4" />
+                                        試算表檢視
                                     </button>
                                 )}
                                 <button
@@ -531,6 +584,12 @@ export default function MessagesClient({
                                 onClickCapture={onBubbleClickCapture}
                                 onClick={() => setActionsFor(a => (a === m.id ? null : m.id))}
                                 onKeyDown={e => { if (e.key === "Enter") setActionsFor(a => (a === m.id ? null : m.id)) }}
+                                onContextMenu={e => {
+                                    // Wide screens: right-click opens the reply action (the swipe is a touch gesture).
+                                    if (!fullscreen) return
+                                    e.preventDefault()
+                                    setActionsFor(m.id)
+                                }}
                                 onPointerDown={e => onBubblePointerDown(e, m)}
                                 onPointerMove={onBubblePointerMove}
                                 onPointerUp={e => endSwipe(e, false)}
