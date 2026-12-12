@@ -5,7 +5,7 @@ import Image from "next/image"
 import { usePathname } from "next/navigation"
 import {
     Home, History, Play, ClipboardList, BarChart3,
-    Dumbbell, Users, Sparkles,
+    Dumbbell, Users, Sparkles, MessageCircle,
     User, Settings, PanelLeftClose, PanelLeft, LogOut
 } from "lucide-react"
 import { cn } from "@/lib/utils"
@@ -34,9 +34,11 @@ const bottomItems = [
 interface DesktopSidebarProps {
     userName?: string
     avatarUrl?: string | null
+    /** Decided on the server; true only for the two allow-listed users. */
+    showMessages?: boolean
 }
 
-export default function DesktopSidebar({ userName, avatarUrl }: DesktopSidebarProps = {}) {
+export default function DesktopSidebar({ userName, avatarUrl, showMessages }: DesktopSidebarProps = {}) {
     const pathname = usePathname()
     const [collapsed, setCollapsed] = useState(false)
 
@@ -107,6 +109,7 @@ export default function DesktopSidebar({ userName, avatarUrl }: DesktopSidebarPr
                 {moreItems.map(item => (
                     <NavItem key={item.href} {...item} />
                 ))}
+                {showMessages && <NavItem href="/messages" label="私訊" icon={MessageCircle} />}
             </nav>
 
             {/* Bottom section */}

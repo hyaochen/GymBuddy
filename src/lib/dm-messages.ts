@@ -1,0 +1,138 @@
+import type { Prisma, PrismaClient } from '@prisma/client'
+
+/** An ephemeral message disappears this long after the receiver read it. */
+export const EPHEMERAL_TTL_MS = 30_000
+/** The window the client keeps and the server reports as "still alive". */
+export const DM_WINDOW = 200
+
+export function ephemeralCutoff(now: Date): Date {
+    return new Date(now.getTime() - EPHEMERAL_TTL_MS)
+}
+
+/** Pure form of the sweep rule, shared by tests and the client countdown. */
+export function isEphemeralExpired(
+    m: { ephemeral: boolean; readAt: Date | string | number | null },
+    now: Date | number,
+): boolean {
+    if (!m.ephemeral || m.readAt == null) return false
+    const readMs = new Date(m.readAt).getTime()
+    const nowMs = typeof now === 'number' ? now : now.getTime()
+    return readMs < nowMs - EPHEMERAL_TTL_MS
+}
+
+type Db = Pick<PrismaClient, 'directMessage'> | Prisma.TransactionClient
+
+/** Lazy sweep: run before every read so expiry never depends on a timer. */
+export async function sweepEphemeral(db: Db, now: Date = new Date()): Promise<number> {
+    const res = await db.directMessage.deleteMany({
+        where: { ephemeral: true, readAt: { lt: ephemeralCutoff(now) } },
+    })
+    return res.count
+}
+
+/** Burn: hard-delete everything between the two people. Leaves nothing behind. */
+export async function burnConversation(prisma: PrismaClient, a: string, b: string): Promise<number> {
+    return prisma.$transaction(async tx => {
+        const res = await tx.directMessage.deleteMany({
+            where: { OR: [{ senderId: a, receiverId: b }, { senderId: b, receiverId: a }] },
+        })
+        return res.count
+    })
+}
+
+export interface DmReplyDto {
+    id: string
+    body: string
+    hasImage: boolean
+    mine: boolean
+}
+
+export interface DmMessageDto {
+    id: string
+    mine: boolean
+    body: string
+    hasImage: boolean
+    ephemeral: boolean
+    readAt: string | null
+    createdAt: string
+    /** null = not a reply; 'gone' = the quoted message no longer exists */
+    replyTo: DmReplyDto | 'gone' | null
+}
+
+export interface DmRow {
+    id: string
+    senderId: string
+    body: string
+    imageMime: string | null
+    ephemeral: boolean
+    readAt: Date | null
+    createdAt: Date
+    isReply: boolean
+    replyToId: string | null
+    replyTo?: { id: string; senderId: string; body: string; imageMime: string | null } | null
+}
+
+const SNIPPET_LEN = 80
+
+export function toLiveState(row: Pick<DmRow, 'id' | 'readAt' | 'isReply' | 'replyToId'>): LiveState {
+    return {
+        id: row.id,
+        readAt: row.readAt ? row.readAt.toISOString() : null,
+        replyGone: row.isReply && !row.replyToId,
+    }
+}
+
+export function toMessageDto(row: DmRow, meId: string): DmMessageDto {
+    let replyTo: DmMessageDto['replyTo'] = null
+    if (row.isReply) {
+        if (row.replyToId && row.replyTo) {
+            replyTo = {
+                id: row.replyTo.id,
+                body: row.replyTo.body.slice(0, SNIPPET_LEN),
+                hasImage: row.replyTo.imageMime !== null,
+                mine: row.replyTo.senderId === meId,
+            }
+        } else {
+            replyTo = 'gone'
+        }
+    }
+    return {
+        id: row.id,
+        mine: row.senderId === meId,
+        body: row.body,
+        hasImage: row.imageMime !== null,
+        ephemeral: row.ephemeral,
+        readAt: row.readAt ? row.readAt.toISOString() : null,
+        createdAt: row.createdAt.toISOString(),
+        replyTo,
+    }
+}
+
+export interface LiveState { id: string; readAt: string | null; replyGone: boolean }
+
+/**
+ * Client-side merge of one poll: add new messages, refresh read marks, and
+ * drop messages the server no longer reports (burned or expired). `live`
+ * lists the newest DM_WINDOW messages that still exist.
+ */
+export function reconcileMessages(
+    current: DmMessageDto[],
+    incoming: DmMessageDto[],
+    live: LiveState[],
+): DmMessageDto[] {
+    const liveMap = new Map(live.map(l => [l.id, l]))
+    const byId = new Map<string, DmMessageDto>()
+    for (const m of current) byId.set(m.id, m)
+    for (const m of incoming) byId.set(m.id, m)
+    const merged: DmMessageDto[] = []
+    for (const m of byId.values()) {
+        const state = liveMap.get(m.id)
+        if (!state) continue
+        let next = m
+        if (state.readAt !== m.readAt) next = { ...next, readAt: state.readAt }
+        if (state.replyGone && next.replyTo !== null && next.replyTo !== 'gone') next = { ...next, replyTo: 'gone' }
+        merged.push(next)
+    }
+    merged.sort((x, y) => (x.createdAt === y.createdAt ? (x.id < y.id ? -1 : 1) : x.createdAt < y.createdAt ? -1 : 1))
+    return merged.slice(-DM_WINDOW)
+}

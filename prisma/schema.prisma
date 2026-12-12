@@ -90,6 +90,8 @@ model User {
   badges                 UserBadge[]
   pushSubscriptions      PushSubscription[]
   pushJobs               PushJob[]
+  dmSent                 DirectMessage[]    @relation("DmSent")
+  dmReceived             DirectMessage[]    @relation("DmReceived")
 
   @@index([email])
   @@map("users")
@@ -428,6 +430,8 @@ model UserProfile {
   publicAnalytics Boolean @default(false)
   // Receive push notifications for friend activity / invitations / shares.
   notifySocial    Boolean @default(true)
+  // Receive push notifications for two-person direct messages (T-GB-024).
+  dmNotify        Boolean @default(true)
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
@@ -575,4 +579,34 @@ model UserBadge {
   @@unique([userId, badgeKey])
   @@index([userId])
   @@map("user_badges")
+}
+
+// ─── Direct messages (T-GB-024) ──────────────────────────────────────────────
+// Two-person private chat. Hard-deleted on burn / ephemeral expiry; images live
+// in imageData (bytea), never on disk.
+
+model DirectMessage {
+  id         String   @id @default(cuid())
+  senderId   String
+  receiverId String
+  body       String   @default("")
+  imageData  Bytes?
+  imageMime  String?
+  // SetNull keeps the reply row when the quoted message is deleted; isReply
+  // remembers it was a reply so the UI can show "message no longer exists".
+  replyToId  String?
+  isReply    Boolean  @default(false)
+  ephemeral  Boolean  @default(false)
+  readAt     DateTime?
+  createdAt  DateTime @default(now())
+
+  sender   User @relation("DmSent", fields: [senderId], references: [id], onDelete: Cascade)
+  receiver User @relation("DmReceived", fields: [receiverId], references: [id], onDelete: Cascade)
+  replyTo  DirectMessage?  @relation("DmReply", fields: [replyToId], references: [id], onDelete: SetNull)
+  replies  DirectMessage[] @relation("DmReply")
+
+  @@index([senderId, receiverId, createdAt])
+  @@index([receiverId, senderId, createdAt])
+  @@index([ephemeral, readAt])
+  @@map("direct_messages")
 }

@@ -1,0 +1,199 @@
+import { NextRequest, NextResponse } from 'next/server'
+import prisma from '@/lib/prisma'
+import { requireDmUser } from '@/lib/dm-access'
+import { createRateLimiter } from '@/lib/rate-limiter'
+import { notifyDmRecipient } from '@/lib/dm-notify'
+import { DM_BODY_MAX_CHARS, DM_IMAGE_MAX_BYTES, validateDmImage } from '@/lib/dm-image'
+import {
+    DM_WINDOW,
+    burnConversation,
+    sweepEphemeral,
+    toLiveState,
+    toMessageDto,
+    type DmRow,
+} from '@/lib/dm-messages'
+
+export const dynamic = 'force-dynamic'
+
+// 30 messages per user per minute.
+const sendLimiter = createRateLimiter({ namespace: 'dm:send', maxAttempts: 30, windowMs: 60 * 1000 })
+
+const NO_STORE = { 'Cache-Control': 'private, no-store' }
+
+const rowSelect = {
+    id: true,
+    senderId: true,
+    body: true,
+    imageMime: true, // never select imageData in list queries
+    ephemeral: true,
+    readAt: true,
+    createdAt: true,
+    isReply: true,
+    replyToId: true,
+    replyTo: { select: { id: true, senderId: true, body: true, imageMime: true } },
+} as const
+
+function json(data: unknown, status = 200) {
+    return NextResponse.json(data, { status, headers: NO_STORE })
+}
+
+export async function GET(req: NextRequest) {
+    const guard = await requireDmUser()
+    if (guard instanceof NextResponse) return guard
+    const { user, peerId } = guard
+
+    const now = new Date()
+    await sweepEphemeral(prisma, now)
+
+    // Only the open, visible page counts as "read".
+    if (req.nextUrl.searchParams.get('visible') === '1') {
+        await prisma.directMessage.updateMany({
+            where: { senderId: peerId, receiverId: user.id, readAt: null },
+            data: { readAt: now },
+        })
+    }
+
+    const pair = {
+        OR: [
+            { senderId: user.id, receiverId: peerId },
+            { senderId: peerId, receiverId: user.id },
+        ],
+    }
+
+    const sinceRaw = req.nextUrl.searchParams.get('since')
+    const sinceMs = sinceRaw && /^\d{1,15}$/.test(sinceRaw) ? Number(sinceRaw) : null
+
+    const [liveRows, incomingRows] = await Promise.all([
+        prisma.directMessage.findMany({
+            where: pair,
+            select: { id: true, readAt: true, isReply: true, replyToId: true },
+            orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+            take: DM_WINDOW,
+        }),
+        sinceMs === null
+            ? prisma.directMessage.findMany({
+                where: pair,
+                select: rowSelect,
+                orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+                take: DM_WINDOW,
+            })
+            : prisma.directMessage.findMany({
+                where: { AND: [pair, { createdAt: { gte: new Date(sinceMs) } }] },
+                select: rowSelect,
+                orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+                take: DM_WINDOW,
+            }),
+    ])
+
+    const incoming = (sinceMs === null ? [...incomingRows].reverse() : incomingRows) as DmRow[]
+    return json({
+        messages: incoming.map(r => toMessageDto(r, user.id)),
+        live: liveRows.map(toLiveState),
+        now: now.getTime(),
+    })
+}
+
+export async function POST(req: NextRequest) {
+    const guard = await requireDmUser()
+    if (guard instanceof NextResponse) return guard
+    const { user, peerId } = guard
+
+    const declared = Number(req.headers.get('content-length') ?? '0')
+    if (declared > DM_IMAGE_MAX_BYTES + 64 * 1024) {
+        return json({ error: '內容太大' }, 413)
+    }
+
+    let text = ''
+    let replyToId: string | null = null
+    let ephemeral = false
+    let imageBytes: Uint8Array | null = null
+
+    try {
+        const type = req.headers.get('content-type') ?? ''
+        if (type.includes('multipart/form-data')) {
+            const form = await req.formData()
+            const b = form.get('body')
+            text = typeof b === 'string' ? b : ''
+            const r = form.get('replyToId')
+            replyToId = typeof r === 'string' && r ? r : null
+            ephemeral = form.get('ephemeral') === 'true'
+            const f = form.get('image')
+            if (f && typeof f !== 'string' && f.size > 0) {
+                if (f.size > DM_IMAGE_MAX_BYTES) return json({ error: '圖片不能超過 2MB' }, 413)
+                imageBytes = new Uint8Array(await f.arrayBuffer())
+            }
+        } else {
+            const data = await req.json()
+            text = typeof data?.body === 'string' ? data.body : ''
+            replyToId = typeof data?.replyToId === 'string' && data.replyToId ? data.replyToId : null
+            ephemeral = data?.ephemeral === true
+        }
+    } catch {
+        return json({ error: '請求內容格式錯誤' }, 400)
+    }
+
+    text = text.trim()
+    if (text.length > DM_BODY_MAX_CHARS) {
+        return json({ error: `訊息不能超過 ${DM_BODY_MAX_CHARS} 字` }, 400)
+    }
+    if (!text && !imageBytes) {
+        return json({ error: '請輸入訊息或選擇圖片' }, 400)
+    }
+
+    let imageMime: string | null = null
+    if (imageBytes) {
+        const check = validateDmImage(imageBytes)
+        if (!check.ok) return json({ error: check.error }, check.status)
+        imageMime = check.mime
+    }
+
+    if (await sendLimiter.isBlocked(user.id)) {
+        return json({ error: '傳送太頻繁，請稍後再試' }, 429)
+    }
+    await sendLimiter.record(user.id)
+
+    // A reply must quote a message from this conversation; if it vanished in
+    // the meantime the message is still sent and shows "message no longer exists".
+    let validReplyId: string | null = null
+    if (replyToId) {
+        const quoted = await prisma.directMessage.findFirst({
+            where: {
+                id: replyToId,
+                OR: [
+                    { senderId: user.id, receiverId: peerId },
+                    { senderId: peerId, receiverId: user.id },
+                ],
+            },
+            select: { id: true },
+        })
+        validReplyId = quoted?.id ?? null
+    }
+
+    const created = await prisma.directMessage.create({
+        data: {
+            senderId: user.id,
+            receiverId: peerId,
+            body: text,
+            imageData: imageBytes ? Buffer.from(imageBytes) : null,
+            imageMime,
+            replyToId: validReplyId,
+            isReply: replyToId !== null,
+            ephemeral,
+        },
+        select: rowSelect,
+    })
+
+    // Push carries no message text, only who wrote. Fire and forget.
+    void notifyDmRecipient(peerId, user.id, user.name)
+
+    return json({ message: toMessageDto(created as DmRow, user.id) }, 201)
+}
+
+// Burn: hard-delete the whole conversation. No trace, no push, no log.
+export async function DELETE() {
+    const guard = await requireDmUser()
+    if (guard instanceof NextResponse) return guard
+    const { user, peerId } = guard
+    await burnConversation(prisma, user.id, peerId)
+    return json({ ok: true })
+}

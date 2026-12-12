@@ -217,6 +217,13 @@ self.addEventListener('notificationclick', event => {
                 if (clients.length > 0) { clients[0].navigate('/social'); return clients[0].focus() }
                 return self.clients.openWindow('/social')
             }
+            // Direct messages → open the chat
+            if (tag === 'dm') {
+                const dmClient = clients.find(c => c.url.includes('/messages'))
+                if (dmClient) return dmClient.focus()
+                if (clients.length > 0) { clients[0].navigate('/messages'); return clients[0].focus() }
+                return self.clients.openWindow('/messages')
+            }
             // Rest-end notifications (any tag starting with rest-end) → open the active session
             const sessionClient = clients.find(c => c.url.includes('/session/'))
             if (sessionClient) return sessionClient.focus()

@@ -5,6 +5,7 @@ import TopBar from "@/components/layout/TopBar"
 import AIFloatingButton from "@/components/layout/AIFloatingButton"
 import DesktopSidebar from "@/components/layout/DesktopSidebar"
 import PushSubscriber from "@/components/layout/PushSubscriber"
+import { canUseDm } from "@/lib/dm-access"
 
 export const dynamic = "force-dynamic"
 
@@ -22,7 +23,7 @@ export default async function AppLayout({
     return (
         <div className="flex h-[100dvh] bg-background text-foreground">
             {/* Desktop sidebar */}
-            <DesktopSidebar userName={user.name} avatarUrl={profile?.avatarUrl || null} />
+            <DesktopSidebar userName={user.name} avatarUrl={profile?.avatarUrl || null} showMessages={canUseDm(user.id)} />
 
             {/* Main content area */}
             <div className="flex flex-col flex-1 min-w-0">
