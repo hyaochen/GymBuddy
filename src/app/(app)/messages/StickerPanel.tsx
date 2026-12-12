@@ -14,12 +14,15 @@ const EMPTY: StickerLibraryDto = { packs: [], recent: [] }
 export default function StickerPanel({
     heightPx,
     fake = false,
+    sheet = false,
     disabled = false,
     onPick,
     onServerLocked,
 }: {
     heightPx: number
     fake?: boolean
+    /** Spreadsheet look (slate, no theme colours) for the desktop sheet view. */
+    sheet?: boolean
     disabled?: boolean
     onPick?: (sticker: StickerRef) => void
     onServerLocked?: () => void
@@ -50,6 +53,7 @@ export default function StickerPanel({
         return () => { cancelled = true }
     }, [fake, onServerLocked])
 
+    const muted = sheet ? "text-slate-500" : "text-muted-foreground"
     const packs = library.packs
     const hasRecent = library.recent.length > 0
     // Frequently used first when there is anything; otherwise the first pack.
@@ -61,9 +65,12 @@ export default function StickerPanel({
         <div
             data-testid="sticker-panel"
             style={{ height: heightPx }}
-            className="flex flex-shrink-0 flex-col border-t border-border bg-background pb-[env(safe-area-inset-bottom,0px)] md:!h-72"
+            className={cn(
+                "flex flex-shrink-0 flex-col pb-[env(safe-area-inset-bottom,0px)] md:!h-72",
+                sheet ? "bg-white text-slate-800" : "border-t border-border bg-background"
+            )}
         >
-            <div role="tablist" aria-label="貼圖分類" className="flex flex-shrink-0 items-center gap-1 overflow-x-auto border-b border-border px-2 py-1">
+            <div role="tablist" aria-label="貼圖分類" className={cn("flex flex-shrink-0 items-center gap-1 overflow-x-auto border-b px-2 py-1", sheet ? "border-slate-200" : "border-border")}>
                 <button
                     type="button"
                     role="tab"
@@ -74,7 +81,9 @@ export default function StickerPanel({
                     onClick={() => setTab("recent")}
                     className={cn(
                         "flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-lg",
-                        active === "recent" ? "bg-muted text-foreground" : "text-muted-foreground hover:bg-muted/60"
+                        sheet
+                            ? active === "recent" ? "bg-slate-200 text-slate-800" : "text-slate-500 hover:bg-slate-100"
+                            : active === "recent" ? "bg-muted text-foreground" : "text-muted-foreground hover:bg-muted/60"
                     )}
                 >
                     <Clock className="h-5 w-5" aria-hidden="true" />
@@ -93,14 +102,16 @@ export default function StickerPanel({
                             onClick={() => setTab(p.id)}
                             className={cn(
                                 "flex h-10 w-10 flex-shrink-0 items-center justify-center overflow-hidden rounded-lg p-1",
-                                active === p.id ? "bg-muted" : "hover:bg-muted/60"
+                                sheet
+                                    ? active === p.id ? "bg-slate-200" : "hover:bg-slate-100"
+                                    : active === p.id ? "bg-muted" : "hover:bg-muted/60"
                             )}
                         >
                             {first ? (
                                 // eslint-disable-next-line @next/next/no-img-element
                                 <img src={stickerUrl(first)} alt="" draggable={false} className="h-full w-full object-contain" />
                             ) : (
-                                <span className="text-xs text-muted-foreground">{Array.from(p.name)[0]}</span>
+                                <span className={cn("text-xs", muted)}>{Array.from(p.name)[0]}</span>
                             )}
                         </button>
                     )
@@ -108,14 +119,14 @@ export default function StickerPanel({
             </div>
             <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-2">
                 {loading && (
-                    <div className="flex justify-center py-8 text-muted-foreground">
+                    <div className={cn("flex justify-center py-8", muted)}>
                         <Loader2 className="h-5 w-5 animate-spin" />
                     </div>
                 )}
-                {failed && <p className="py-8 text-center text-sm text-muted-foreground">貼圖載入失敗</p>}
-                {(empty || (fake && !loading)) && <p className="py-8 text-center text-sm text-muted-foreground">目前沒有貼圖</p>}
+                {failed && <p className={cn("py-8 text-center text-sm", muted)}>貼圖載入失敗</p>}
+                {(empty || (fake && !loading)) && <p className={cn("py-8 text-center text-sm", muted)}>目前沒有貼圖</p>}
                 {!loading && !failed && !empty && shown.length === 0 && (
-                    <p className="py-8 text-center text-sm text-muted-foreground">
+                    <p className={cn("py-8 text-center text-sm", muted)}>
                         {active === "recent" ? "還沒有常用貼圖" : "這組還沒有貼圖"}
                     </p>
                 )}
@@ -129,7 +140,10 @@ export default function StickerPanel({
                                 disabled={disabled}
                                 aria-label="傳送貼圖"
                                 onClick={() => onPick?.(s)}
-                                className="flex aspect-square items-center justify-center rounded-lg p-1 hover:bg-muted active:bg-muted disabled:opacity-50"
+                                className={cn(
+                                    "flex aspect-square items-center justify-center rounded-lg p-1 disabled:opacity-50",
+                                    sheet ? "hover:bg-slate-100 active:bg-slate-200" : "hover:bg-muted active:bg-muted"
+                                )}
                             >
                                 {/* eslint-disable-next-line @next/next/no-img-element */}
                                 <img src={stickerUrl(s)} alt="" loading="lazy" draggable={false} className="max-h-full max-w-full object-contain" />

@@ -5,8 +5,9 @@ import { Mic, MicOff, Phone, PhoneOff, SwitchCamera, Video, VideoOff } from "luc
 import { cn } from "@/lib/utils"
 import { formatCallDuration } from "@/lib/call-format"
 import type { CallUiState } from "@/lib/call-state"
+import CallSheetPanel from "./CallSheetPanel"
 
-interface Props {
+export interface CallOverlayProps {
     state: CallUiState
     peerName: string
     localStream: MediaStream | null
@@ -15,6 +16,8 @@ interface Props {
     camOff: boolean
     facing: "user" | "environment"
     controlError: string | null
+    /** Desktop spreadsheet view: show the call as a small side panel instead of a full screen. */
+    sheetMode?: null | "open" | "locked"
     onAccept: () => void
     onReject: () => void
     onHangUp: () => void
@@ -66,7 +69,11 @@ function RoundButton({
     )
 }
 
-export default function CallOverlay(p: Props) {
+export default function CallOverlay(p: CallOverlayProps) {
+    return p.sheetMode ? <CallSheetPanel {...p} mode={p.sheetMode} /> : <FullCallOverlay {...p} />
+}
+
+function FullCallOverlay(p: CallOverlayProps) {
     const { state } = p
     const remoteRef = useRef<HTMLVideoElement>(null)
     const localRef = useRef<HTMLVideoElement>(null)

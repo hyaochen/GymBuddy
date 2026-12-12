@@ -1,24 +1,10 @@
 "use client"
 
 import { useCallback, useEffect, useRef, useState } from "react"
-import {
-    AlignCenter,
-    AlignLeft,
-    AlignRight,
-    Bold,
-    ChevronDown,
-    Grid3x3,
-    Italic,
-    Percent,
-    Plus,
-    Printer,
-    Redo2,
-    Undo2,
-    Underline,
-} from "lucide-react"
-import { SHEET_COLS, SHEET_ROWS, SHEET_SEED, SHEET_TITLE, cellKey, colLabel, displayValue } from "@/lib/disguise-sheet"
+import { SHEET_COLS, SHEET_ROWS, cellKey, colLabel, displayValue } from "@/lib/disguise-sheet"
+import { nextSheet, type SheetData } from "@/lib/sheet-templates"
+import { MENU_LABELS, MenuBar, SheetLogo, SheetTabs, SheetToolbar } from "./sheet-chrome"
 
-const MENUS = ["檔案", "編輯", "檢視", "插入", "格式", "資料", "工具", "說明"]
 const COL_W = 96
 const ROW_H = 24
 const HEAD_W = 44
@@ -28,28 +14,35 @@ interface Sel {
     row: number
 }
 
-function ToolButton({ children, label }: { children: React.ReactNode; label: string }) {
-    return (
-        <button type="button" aria-label={label} title={label} tabIndex={-1} className="flex h-7 w-7 items-center justify-center rounded text-slate-600 hover:bg-slate-200">
-            {children}
-        </button>
-    )
-}
-
-function Sep() {
-    return <span className="mx-1 h-5 w-px bg-slate-300" aria-hidden="true" />
-}
-
 /**
- * Desktop disguise: a generic spreadsheet. Cells are editable (local state only, gone on reload).
- * Every committed cell text goes to the probe; a match opens the PIN step and the cell reverts.
- * Deliberately plain slate/indigo: no logo, brand colours or product names.
+ * Desktop disguise: a generic spreadsheet, a different one on every lock (see sheet-templates). Cells are
+ * editable (local state only, gone on reload). Every committed cell text goes to the probe; a match unlocks
+ * straight away and the cell reverts. Deliberately plain slate/indigo: no logo, brand colours or product names.
  */
-export default function DisguiseSheet({ onSubmitText }: { onSubmitText: (text: string) => Promise<boolean> }) {
-    const [cells, setCells] = useState<Record<string, string>>(SHEET_SEED)
+export default function DisguiseSheet({
+    onSubmitText,
+    onTitle,
+}: {
+    onSubmitText: (text: string) => Promise<boolean>
+    onTitle?: (title: string) => void
+}) {
+    // Picked after mount: a random template must not differ between the server render and hydration.
+    const [data, setData] = useState<SheetData | null>(null)
+    useEffect(() => {
+        setData(nextSheet())
+    }, [])
+    useEffect(() => {
+        if (data) onTitle?.(data.title)
+    }, [data, onTitle])
+    if (!data) return <div data-testid="disguise-sheet" className="fixed inset-0 z-[55] bg-white" />
+    return <SheetBody key={data.templateIndex + data.title} data={data} onSubmitText={onSubmitText} />
+}
+
+function SheetBody({ data, onSubmitText }: { data: SheetData; onSubmitText: (text: string) => Promise<boolean> }) {
+    const [cells, setCells] = useState<Record<string, string>>(data.cells)
     const [sel, setSel] = useState<Sel>({ col: 0, row: 0 })
     const [draft, setDraft] = useState<string | null>(null)
-    const [title, setTitle] = useState(SHEET_TITLE)
+    const [title, setTitle] = useState(data.title)
     const cellInput = useRef<HTMLInputElement>(null)
     const cellsRef = useRef(cells)
     useEffect(() => {
@@ -167,10 +160,7 @@ export default function DisguiseSheet({ onSubmitText }: { onSubmitText: (text: s
         >
             {/* Title and menus */}
             <div className="flex flex-shrink-0 items-center gap-3 border-b border-slate-200 px-3 pb-1 pt-2">
-                <svg viewBox="0 0 24 24" className="h-8 w-8 flex-shrink-0 text-indigo-600" aria-hidden="true">
-                    <rect x="3" y="2" width="18" height="20" rx="2.5" fill="currentColor" />
-                    <path d="M7 8h10M7 12h10M7 16h10M11 6v12" stroke="white" strokeWidth="1.4" fill="none" />
-                </svg>
+                <SheetLogo />
                 <div className="min-w-0">
                     <input
                         aria-label="檔案名稱"
@@ -178,43 +168,11 @@ export default function DisguiseSheet({ onSubmitText }: { onSubmitText: (text: s
                         onChange={e => setTitle(e.target.value)}
                         className="w-48 rounded border border-transparent bg-transparent px-1 text-[16px] leading-6 text-slate-900 hover:border-slate-300 focus:border-indigo-500 focus:outline-none"
                     />
-                    <div className="flex gap-0.5">
-                        {MENUS.map(m => (
-                            <span key={m} className="cursor-default rounded px-2 py-0.5 text-slate-700 hover:bg-slate-100">
-                                {m}
-                            </span>
-                        ))}
-                    </div>
+                    <MenuBar menus={MENU_LABELS.map(label => ({ label }))} />
                 </div>
             </div>
 
-            {/* Toolbar */}
-            <div className="flex flex-shrink-0 items-center gap-0.5 border-b border-slate-200 bg-slate-50 px-3 py-1">
-                <ToolButton label="復原"><Undo2 className="h-4 w-4" /></ToolButton>
-                <ToolButton label="重做"><Redo2 className="h-4 w-4" /></ToolButton>
-                <ToolButton label="列印"><Printer className="h-4 w-4" /></ToolButton>
-                <Sep />
-                <span className="flex h-7 items-center gap-1 rounded px-2 text-slate-600 hover:bg-slate-200">
-                    100% <ChevronDown className="h-3 w-3" />
-                </span>
-                <Sep />
-                <ToolButton label="百分比"><Percent className="h-4 w-4" /></ToolButton>
-                <Sep />
-                <span className="flex h-7 items-center gap-1 rounded px-2 text-slate-600 hover:bg-slate-200">
-                    預設字型 <ChevronDown className="h-3 w-3" />
-                </span>
-                <span className="flex h-7 items-center rounded px-2 text-slate-600 hover:bg-slate-200">10</span>
-                <Sep />
-                <ToolButton label="粗體"><Bold className="h-4 w-4" /></ToolButton>
-                <ToolButton label="斜體"><Italic className="h-4 w-4" /></ToolButton>
-                <ToolButton label="底線"><Underline className="h-4 w-4" /></ToolButton>
-                <Sep />
-                <ToolButton label="框線"><Grid3x3 className="h-4 w-4" /></ToolButton>
-                <Sep />
-                <ToolButton label="靠左"><AlignLeft className="h-4 w-4" /></ToolButton>
-                <ToolButton label="置中"><AlignCenter className="h-4 w-4" /></ToolButton>
-                <ToolButton label="靠右"><AlignRight className="h-4 w-4" /></ToolButton>
-            </div>
+            <SheetToolbar />
 
             {/* Formula bar */}
             <div className="flex flex-shrink-0 items-center border-b border-slate-200 bg-white">
@@ -267,11 +225,7 @@ export default function DisguiseSheet({ onSubmitText }: { onSubmitText: (text: s
                 </div>
             </div>
 
-            {/* Sheet tabs */}
-            <div className="flex flex-shrink-0 items-center gap-2 border-t border-slate-200 bg-slate-50 px-3 py-1">
-                <ToolButton label="新增工作表"><Plus className="h-4 w-4" /></ToolButton>
-                <span className="rounded bg-white px-3 py-1 font-medium text-indigo-700 shadow-sm ring-1 ring-slate-200">工作表1</span>
-            </div>
+            <SheetTabs tabs={data.tabs} />
         </div>
     )
 }

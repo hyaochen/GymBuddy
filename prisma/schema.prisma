@@ -638,22 +638,18 @@ model DmClear {
 
 // Disguise mode for the private chat: while set, the chat looks like an empty
 // conversation (phone) or a generic spreadsheet (desktop) until the owner types
-// the secret phrase and then a 6 digit PIN. Only scrypt hashes are stored.
+// the secret phrase. Only the scrypt hash is stored.
 model DmDisguise {
-  userId      String    @id
-  codeHash    String
-  pinHash     String
-  failCount   Int       @default(0)
-  lockedUntil DateTime?
-  updatedAt   DateTime  @updatedAt
-  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userId    String   @id
+  codeHash  String
+  updatedAt DateTime @updatedAt
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@map("dm_disguise")
 }
 
-// Short lived tokens for the disguise flow. kind = 'challenge' (2 minutes, single use,
-// handed to the client after the secret phrase matched) or 'session' (unlock token, sliding TTL,
-// carried in an httpOnly cookie). Only the sha256 of the token is stored.
+// Unlock tokens for the disguise flow (kind = 'session', sliding TTL, carried in an httpOnly cookie).
+// Only the sha256 of the token is stored. ('challenge' rows belonged to the removed PIN step, T-GB-027b.)
 model DmDisguiseToken {
   id        String   @id @default(cuid())
   userId    String

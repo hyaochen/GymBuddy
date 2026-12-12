@@ -24,7 +24,7 @@ function formatTime(d: Date): string {
 
 /**
  * Phone disguise: looks like a conversation nobody has written in yet. Sent text is only shown locally,
- * never stored; every text goes to the probe (via onSubmitText) and a match opens the PIN step.
+ * never stored; every text goes to the probe (via onSubmitText) and a match unlocks the real chat.
  */
 export default function DisguisePhone({
     peerName,
@@ -115,7 +115,7 @@ export default function DisguisePhone({
         textareaRef.current?.focus()
         setText("")
         const hit = await onSubmitText(body)
-        if (hit) return // the phrase matched: nothing is shown, the PIN step takes over
+        if (hit) return // the phrase matched: nothing is shown, the real chat takes over
         setBubbles(b => [...b, { id: nextId.current++, text: body, at: new Date() }])
     }
 

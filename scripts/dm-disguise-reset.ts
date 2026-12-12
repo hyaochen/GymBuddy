@@ -1,7 +1,7 @@
 /**
- * dm-disguise-reset.ts: remove one user's chat disguise (secret phrase, PIN, lockout, unlock tokens).
- * For "forgot the PIN": there is deliberately no reset UI. Afterwards the user sees the real chat
- * again and can set a new phrase and PIN from the menu (disguise settings).
+ * dm-disguise-reset.ts: remove one user's chat disguise (secret phrase, unlock tokens).
+ * For "forgot the phrase": there is deliberately no reset UI. Afterwards the user sees the real chat
+ * again and can set a new phrase from the menu (disguise settings).
  *
  * This file is written as plain JavaScript on purpose (no type annotations, require instead of import)
  * so it also runs inside the production container, which has node but not tsx or the scripts folder:
@@ -28,7 +28,7 @@ async function main() {
 
     const prisma = new PrismaClient()
     try {
-        const disguise = await prisma.dmDisguise.findUnique({ where: { userId }, select: { failCount: true, lockedUntil: true } })
+        const disguise = await prisma.dmDisguise.findUnique({ where: { userId }, select: { userId: true } })
         const tokens = await prisma.dmDisguiseToken.count({ where: { userId } })
         console.log('disguise row:', disguise ? 'present' : 'none', '| tokens:', tokens)
         if (dry) {

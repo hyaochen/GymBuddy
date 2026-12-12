@@ -9,9 +9,11 @@ import {
     DM_UNLOCKED_EVENT,
     shouldIdleLock,
 } from "@/lib/dm-lock-events"
+import { useIsDesktop } from "@/lib/use-is-desktop"
 import DisguiseView from "./DisguiseView"
 import DisguiseSettingsDialog from "./DisguiseSettingsDialog"
 import MessagesClient from "./MessagesClient"
+import SheetChat from "./SheetChat"
 import StickerManager from "./StickerManager"
 
 type View = "chat" | "stickers"
@@ -20,7 +22,8 @@ const ACTIVITY_EVENTS = ["pointerdown", "pointermove", "keydown", "wheel", "touc
 
 /**
  * Decides what /messages shows. With disguise on and no unlock: only the fake screen is mounted,
- * so no real message exists in client memory. Locking unmounts the real chat.
+ * so no real message exists in client memory. Locking unmounts the real chat. With disguise on, desktop
+ * widths show the real conversation as a spreadsheet (SheetChat), phones show the normal chat.
  */
 export default function MessagesShell({
     meId,
@@ -44,6 +47,14 @@ export default function MessagesShell({
     const [locked, setLocked] = useState(disguiseEnabled && initiallyLocked)
     const [settingsOpen, setSettingsOpen] = useState(false)
     const call = useCall()
+    const isDesktop = useIsDesktop()
+    // Desktop with disguise on: the real conversation is a spreadsheet too.
+    const sheetMode = enabled && isDesktop
+    const setCallSheetMode = call?.setSheetMode
+    useEffect(() => {
+        setCallSheetMode?.(sheetMode ? (locked ? "locked" : "open") : null)
+    }, [setCallSheetMode, sheetMode, locked])
+    useEffect(() => () => setCallSheetMode?.(null), [setCallSheetMode])
     const callPhaseRef = useRef(call?.phase)
     useEffect(() => {
         callPhaseRef.current = call?.phase
@@ -179,6 +190,16 @@ export default function MessagesShell({
                     onHoldBlur={holdBlur}
                     onActivity={touchActivity}
                 />
+            ) : sheetMode ? (
+                <SheetChat
+                    meId={meId}
+                    peerName={peerName}
+                    onOpenDisguiseSettings={() => setSettingsOpen(true)}
+                    onServerLocked={onServerLocked}
+                    onHoldBlur={holdBlur}
+                    isStickerAdmin={isStickerAdmin}
+                    onOpenStickers={() => setView("stickers")}
+                />
             ) : (
                 <MessagesClient
                     meId={meId}
@@ -192,6 +213,7 @@ export default function MessagesShell({
                 />
             )}
             <DisguiseSettingsDialog
+                sheet={sheetMode}
                 open={settingsOpen}
                 onOpenChange={setSettingsOpen}
                 enabled={enabled}

@@ -14,9 +14,13 @@ import { Ringtone } from "@/lib/call-ringtone"
 import { DM_LOCKED_EVENT, DM_UNLOCKED_EVENT } from "@/lib/dm-lock-events"
 import CallOverlay from "./CallOverlay"
 
+/** How the call UI should look: the normal full screen, or the small panel of the desktop spreadsheet view. */
+export type CallSheetMode = null | "open" | "locked"
+
 export interface CallContextValue {
     phase: CallUiState["phase"]
     startCall: (type: CallType) => void
+    setSheetMode: (mode: CallSheetMode) => void
 }
 
 const CallContext = createContext<CallContextValue | null>(null)
@@ -65,6 +69,7 @@ export default function CallProvider({
     const [camOff, setCamOff] = useState(false)
     const [facing, setFacing] = useState<"user" | "environment">("user")
     const [controlError, setControlError] = useState<string | null>(null)
+    const [sheetMode, setSheetMode] = useState<CallSheetMode>(null)
 
     const dispatch = useCallback((action: CallAction) => {
         const next = reduceCall(uiRef.current, action)
@@ -721,7 +726,7 @@ export default function CallProvider({
         }
     }, [])
 
-    const value = useMemo<CallContextValue>(() => ({ phase: ui.phase, startCall }), [ui.phase, startCall])
+    const value = useMemo<CallContextValue>(() => ({ phase: ui.phase, startCall, setSheetMode }), [ui.phase, startCall])
 
     return (
         <CallContext.Provider value={value}>
@@ -735,6 +740,7 @@ export default function CallProvider({
                 camOff={camOff}
                 facing={facing}
                 controlError={controlError}
+                sheetMode={sheetMode}
                 onAccept={acceptCall}
                 onReject={rejectCall}
                 onHangUp={hangUp}

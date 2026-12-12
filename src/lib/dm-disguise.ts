@@ -2,21 +2,20 @@ import { createHash, randomBytes, scrypt as scryptCb, timingSafeEqual } from 'no
 import prisma from '@/lib/prisma'
 
 /**
- * Disguise mode for the private chat (T-GB-027).
+ * Disguise mode for the private chat (T-GB-027, no PIN since T-GB-027b).
  *
- * The secret phrase and the PIN are only ever compared on the server, against scrypt hashes.
- * The client never receives either of them (or their hashes). A matching phrase yields a short
- * single-use challenge; challenge + correct PIN yields an unlock token that lives in an httpOnly
+ * The secret phrase is only ever compared on the server, against a scrypt hash. The client never
+ * receives it (or the hash). A matching phrase yields an unlock token that lives in an httpOnly
  * cookie and, hashed, in dm_disguise_tokens with a sliding TTL.
  */
 
 export const DM_UNLOCK_COOKIE = 'dm_unlock'
-export const CHALLENGE_TTL_MS = 2 * 60 * 1000
 export const UNLOCK_TTL_MS = 10 * 60 * 1000
-export const MAX_PIN_FAILS = 5
-export const PIN_LOCK_MS = 30 * 60 * 1000
 export const CODE_MAX_CHARS = 32
-export const PIN_PATTERN = /^\d{6}$/
+// Every fake "send" while disguised is a probe, so ordinary typing must never lock anyone out:
+// past the limit a probe is simply treated as a miss until the window rolls over (10 minutes at most).
+export const PROBE_MAX_PER_WINDOW = 30
+export const PROBE_WINDOW_MS = 10 * 60 * 1000
 
 const SCRYPT_KEYLEN = 32
 const SCRYPT_FORMAT = 'scrypt1'
@@ -96,58 +95,17 @@ export async function isLockedEverywhere(userId: string, now: Date = new Date())
     return (await isDisguised(userId)) && !(await hasAnyActiveUnlock(userId, now))
 }
 
-/** Phrase check. Returns a one-time challenge when it matches, otherwise null. */
+/**
+ * Phrase check. A match issues the unlock token directly (the caller puts it in the cookie); anything
+ * else returns null. Always does one scrypt so hit, miss and "not configured" cost about the same.
+ */
 export async function probeCode(userId: string, rawText: unknown, now: Date = new Date()): Promise<string | null> {
     const text = normalizeCode(rawText)
     const row = await getDisguise(userId)
-    // Always do one scrypt so hit, miss and "not configured" cost about the same.
     const tooLong = text.length === 0 || text.length > CODE_MAX_CHARS
     const match = await verifySecret(tooLong ? '' : text, row?.codeHash ?? null)
     if (!row || tooLong || !match) return null
     await sweepExpiredTokens(userId, now)
-    const challenge = newToken()
-    await prisma.dmDisguiseToken.create({
-        data: {
-            userId,
-            kind: 'challenge',
-            tokenHash: sha256(challenge),
-            expiresAt: new Date(now.getTime() + CHALLENGE_TTL_MS),
-        },
-    })
-    return challenge
-}
-
-/**
- * Challenge + PIN. Returns the new unlock token, or null for every failure (wrong PIN, expired
- * challenge, locked out): callers must not tell these apart.
- */
-export async function unlockWithPin(userId: string, challenge: unknown, pin: unknown, now: Date = new Date()): Promise<string | null> {
-    if (typeof challenge !== 'string' || typeof pin !== 'string' || !challenge) return null
-    const hash = sha256(challenge)
-    // Single use: the challenge is consumed whatever happens next.
-    const consumed = await prisma.dmDisguiseToken.deleteMany({
-        where: { tokenHash: hash, userId, kind: 'challenge', expiresAt: { gt: now } },
-    })
-    if (consumed.count !== 1) return null
-
-    const row = await getDisguise(userId)
-    const pinOk = await verifySecret(PIN_PATTERN.test(pin) ? pin : '', row?.pinHash ?? null)
-    if (!row) return null
-    if (row.lockedUntil && row.lockedUntil.getTime() > now.getTime()) return null // locked: even the right PIN does nothing
-
-    if (!pinOk) {
-        const updated = await prisma.dmDisguise.update({ where: { userId }, data: { failCount: { increment: 1 } } })
-        if (updated.failCount >= MAX_PIN_FAILS) {
-            await prisma.dmDisguise.update({
-                where: { userId },
-                data: { failCount: 0, lockedUntil: new Date(now.getTime() + PIN_LOCK_MS) },
-            })
-            await revokeAllTokens(userId)
-        }
-        return null
-    }
-
-    await prisma.dmDisguise.update({ where: { userId }, data: { failCount: 0, lockedUntil: null } })
     const token = newToken()
     await prisma.dmDisguiseToken.create({
         data: { userId, kind: 'session', tokenHash: sha256(token), expiresAt: new Date(now.getTime() + UNLOCK_TTL_MS) },
@@ -174,51 +132,23 @@ export async function revokeAllTokens(userId: string): Promise<void> {
     await prisma.dmDisguiseToken.deleteMany({ where: { userId } })
 }
 
-export type DisguiseChangeResult = { ok: true } | { ok: false; error: 'bad-input' | 'bad-pin' }
+export type DisguiseChangeResult = { ok: true } | { ok: false; error: 'bad-input' }
 
-/** The caller is unlocked (or has no disguise yet); a change to an existing setup also needs the current PIN. */
-async function checkCurrentPin(userId: string, currentPin: unknown, now: Date): Promise<boolean> {
-    const row = await getDisguise(userId)
-    if (!row) return true
-    const locked = !!row.lockedUntil && row.lockedUntil.getTime() > now.getTime()
-    const ok = await verifySecret(typeof currentPin === 'string' && PIN_PATTERN.test(currentPin) ? currentPin : '', row.pinHash)
-    if (locked) return false
-    if (!ok) {
-        const updated = await prisma.dmDisguise.update({ where: { userId }, data: { failCount: { increment: 1 } } })
-        if (updated.failCount >= MAX_PIN_FAILS) {
-            await prisma.dmDisguise.update({
-                where: { userId },
-                data: { failCount: 0, lockedUntil: new Date(now.getTime() + PIN_LOCK_MS) },
-            })
-            await revokeAllTokens(userId)
-        }
-        return false
-    }
-    return true
-}
-
-export async function saveDisguise(
-    userId: string,
-    input: { code: unknown; pin: unknown; currentPin?: unknown },
-    now: Date = new Date(),
-): Promise<DisguiseChangeResult> {
+/** Set or change the phrase. The caller is already unlocked (or has no disguise yet). Ends with every device locked. */
+export async function saveDisguise(userId: string, input: { code: unknown }): Promise<DisguiseChangeResult> {
     const code = normalizeCode(input.code)
     if (code.length < 1 || code.length > CODE_MAX_CHARS) return { ok: false, error: 'bad-input' }
-    if (typeof input.pin !== 'string' || !PIN_PATTERN.test(input.pin)) return { ok: false, error: 'bad-input' }
-    if (!(await checkCurrentPin(userId, input.currentPin, now))) return { ok: false, error: 'bad-pin' }
-    const [codeHash, pinHash] = await Promise.all([hashSecret(code), hashSecret(input.pin)])
+    const codeHash = await hashSecret(code)
     await prisma.dmDisguise.upsert({
         where: { userId },
-        create: { userId, codeHash, pinHash },
-        update: { codeHash, pinHash, failCount: 0, lockedUntil: null },
+        create: { userId, codeHash },
+        update: { codeHash },
     })
-    // Setting up puts every device straight back into disguise.
     await revokeAllTokens(userId)
     return { ok: true }
 }
 
-export async function removeDisguise(userId: string, currentPin: unknown, now: Date = new Date()): Promise<DisguiseChangeResult> {
-    if (!(await checkCurrentPin(userId, currentPin, now))) return { ok: false, error: 'bad-pin' }
+export async function removeDisguise(userId: string): Promise<DisguiseChangeResult> {
     await prisma.dmDisguise.deleteMany({ where: { userId } })
     await revokeAllTokens(userId)
     return { ok: true }

@@ -7,22 +7,14 @@ import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { compressImageForDm } from "@/lib/dm-client-image"
-import {
-    DM_WINDOW,
-    EPHEMERAL_TTL_MS,
-    isEphemeralExpired,
-    nextPollCursor,
-    pollSince,
-    reconcileMessages,
-    type DmMessageDto,
-    type LiveState,
-} from "@/lib/dm-messages"
+import { DM_WINDOW, EPHEMERAL_TTL_MS, type DmMessageDto } from "@/lib/dm-messages"
 import { useCall } from "@/components/call/CallProvider"
 import { formatCallRecord } from "@/lib/call-format"
 import { classifyGesture, hasReachedThreshold, swipeOffset, swipeProgress } from "@/lib/dm-swipe"
 import type { StickerRef } from "@/lib/dm-stickers"
 import StickerImage, { StickerRemoved } from "./StickerImage"
 import StickerPanel from "./StickerPanel"
+import { DM_MAX_CHARS, useDmChat } from "./useDmChat"
 
 interface SwipeState {
     id: string
@@ -37,8 +29,7 @@ interface SwipeState {
 // A click arriving within this window after a swipe ended is the browser's synthetic click: drop it.
 const SWIPE_CLICK_GUARD_MS = 400
 
-const POLL_MS = 3000
-const MAX_CHARS = 2000
+const MAX_CHARS = DM_MAX_CHARS
 // 5 lines of text-base/leading-6 (24px) + py-2 (16px) + border (2px).
 const TEXTAREA_MAX_PX = 138
 // iOS keeps the layout viewport and only shrinks the visual one when the keyboard opens.
@@ -47,12 +38,6 @@ const KEYBOARD_GAP_PX = 120
 const STICKER_PANEL_DEFAULT_PX = 300
 const STICKER_PANEL_MIN_PX = 240
 const STICKER_PANEL_MAX_PX = 380
-
-interface PollResponse {
-    messages: DmMessageDto[]
-    live: LiveState[]
-    now: number
-}
 
 function formatTime(iso: string): string {
     return new Date(iso).toLocaleTimeString("zh-TW", { hour: "2-digit", minute: "2-digit", hour12: false })
@@ -86,171 +71,50 @@ export default function MessagesClient({
     isStickerAdmin: boolean
     onOpenStickers: () => void
 }) {
-    const [messages, setMessages] = useState<DmMessageDto[]>([])
-    const [loaded, setLoaded] = useState(false)
     const [text, setText] = useState("")
     const [image, setImage] = useState<File | null>(null)
     const [imagePreview, setImagePreview] = useState<string | null>(null)
-    const [replyTo, setReplyTo] = useState<DmMessageDto | null>(null)
     const [actionsFor, setActionsFor] = useState<string | null>(null)
     const [highlightId, setHighlightId] = useState<string | null>(null)
-    const [ephemeral, setEphemeral] = useState(false)
-    const [sending, setSending] = useState(false)
-    const [error, setError] = useState<string | null>(null)
     const [burnOpen, setBurnOpen] = useState(false)
-    const [burning, setBurning] = useState(false)
     const [lightbox, setLightbox] = useState<string | null>(null)
-    const [, setTick] = useState(0)
-    const [dmNotify, setDmNotify] = useState<boolean | null>(null)
     const [menuOpen, setMenuOpen] = useState(false)
     const [stickerOpen, setStickerOpen] = useState(false)
     const [panelPx, setPanelPx] = useState(STICKER_PANEL_DEFAULT_PX)
     const call = useCall()
     const callBusy = !call || call.phase !== "idle"
 
-    useEffect(() => {
-        let cancelled = false
-        fetch("/api/messages/settings", { cache: "no-store" })
-            .then(r => (r.ok ? r.json() : null))
-            .then(d => { if (!cancelled && d && typeof d.dmNotify === "boolean") setDmNotify(d.dmNotify) })
-            .catch(() => undefined)
-        return () => { cancelled = true }
-    }, [])
-
-    async function toggleNotify() {
-        if (dmNotify === null) return
-        const next = !dmNotify
-        setDmNotify(next)
-        try {
-            const res = await fetch("/api/messages/settings", {
-                method: "PUT",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ dmNotify: next }),
-            })
-            if (!res.ok) throw new Error("save failed")
-        } catch {
-            setDmNotify(!next)
-            setError("通知設定儲存失敗")
-        }
-    }
-
-    const messagesRef = useRef<DmMessageDto[]>([])
-    const clockOffset = useRef(0) // server now - client now
     const listRef = useRef<HTMLDivElement>(null)
     const stickToBottom = useRef(true)
     const fileRef = useRef<HTMLInputElement>(null)
-    const pollingRef = useRef(false)
-    // Server-clock cursor: only ever advanced from poll responses, never from our own sends.
-    const cursorRef = useRef<number | null>(null)
-    // Ids this client just created, with the time they were added (guards against an in-flight poll).
-    const localSentRef = useRef<Map<string, number>>(new Map())
+    const handleSent = useCallback(() => {
+        stickToBottom.current = true
+    }, [])
+    const {
+        messages,
+        loaded,
+        replyTo,
+        setReplyTo,
+        ephemeral,
+        toggleEphemeral,
+        sending,
+        error,
+        setError,
+        burning,
+        dmNotify,
+        toggleNotify,
+        clockOffset,
+        sendMessage,
+        sendSticker,
+        burn: burnChat,
+    } = useDmChat({ meId, disguiseEnabled, onServerLocked, onSent: handleSent })
+    const messagesRef = useRef<DmMessageDto[]>([])
+    useEffect(() => {
+        messagesRef.current = messages
+    }, [messages])
     const rootRef = useRef<HTMLDivElement>(null)
     const textareaRef = useRef<HTMLTextAreaElement>(null)
     const [keyboardOpen, setKeyboardOpen] = useState(false)
-
-    const storageKey = `gymbuddy-dm-ephemeral:${meId}`
-
-    useEffect(() => {
-        try {
-            setEphemeral(localStorage.getItem(storageKey) === "1")
-        } catch {
-            // storage unavailable: keep default off
-        }
-    }, [storageKey])
-
-    function toggleEphemeral() {
-        const next = !ephemeral
-        setEphemeral(next)
-        try {
-            localStorage.setItem(storageKey, next ? "1" : "0")
-        } catch {
-            // ignore
-        }
-    }
-
-    const applyMessages = useCallback((next: DmMessageDto[]) => {
-        messagesRef.current = next
-        setMessages(next)
-    }, [])
-
-    const poll = useCallback(async () => {
-        if (pollingRef.current) return
-        pollingRef.current = true
-        try {
-            const startedAt = Date.now()
-            const since = pollSince(cursorRef.current)
-            const visible = document.visibilityState === "visible"
-            const qs = new URLSearchParams()
-            if (since !== null) qs.set("since", String(since))
-            if (visible) qs.set("visible", "1")
-            const res = await fetch(`/api/messages?${qs.toString()}`, { cache: "no-store" })
-            if (res.headers.get("X-DM-Locked") === "1") {
-                onServerLocked()
-                return
-            }
-            if (!res.ok) return
-            const data = (await res.json()) as PollResponse
-            clockOffset.current = data.now - Date.now()
-            cursorRef.current = nextPollCursor(cursorRef.current, data.now, data.messages, since !== null && data.messages.length >= DM_WINDOW)
-            // Re-read the ref: a send may have landed while this request was in flight. Such a message is
-            // missing from this response's `live`, so keep it alive explicitly.
-            const liveIds = new Set(data.live.map(l => l.id))
-            const keep: LiveState[] = []
-            for (const m of messagesRef.current) {
-                const addedAt = localSentRef.current.get(m.id)
-                if (addedAt !== undefined && addedAt >= startedAt - 1000 && !liveIds.has(m.id)) {
-                    keep.push({ id: m.id, readAt: m.readAt, replyGone: m.replyTo === "gone" })
-                }
-            }
-            for (const [id, t] of localSentRef.current) if (t < startedAt - 60_000) localSentRef.current.delete(id)
-            const merged = reconcileMessages(messagesRef.current, data.messages, [...data.live, ...keep])
-            applyMessages(merged)
-            setLoaded(true)
-        } catch {
-            // transient network error: try again on the next tick
-        } finally {
-            pollingRef.current = false
-        }
-    }, [applyMessages, onServerLocked])
-
-    // Poll every 3s; pause while the page is hidden, catch up when it returns.
-    useEffect(() => {
-        let timer: ReturnType<typeof setTimeout> | null = null
-        let stopped = false
-        const loop = async () => {
-            if (stopped) return
-            if (document.visibilityState === "visible") await poll()
-            if (!stopped) timer = setTimeout(loop, POLL_MS)
-        }
-        const onVisible = () => {
-            if (document.visibilityState === "visible") void poll()
-        }
-        void loop()
-        document.addEventListener("visibilitychange", onVisible)
-        return () => {
-            stopped = true
-            if (timer) clearTimeout(timer)
-            document.removeEventListener("visibilitychange", onVisible)
-        }
-    }, [poll])
-
-    // A call just ended: pick up its record without waiting for the next tick.
-    useEffect(() => {
-        const onRefresh = () => void poll()
-        window.addEventListener("gymbuddy:dm-refresh", onRefresh)
-        return () => window.removeEventListener("gymbuddy:dm-refresh", onRefresh)
-    }, [poll])
-
-    // 1s tick: drop expired ephemeral messages locally and refresh countdowns.
-    useEffect(() => {
-        const t = setInterval(() => {
-            const now = Date.now() + clockOffset.current
-            const kept = messagesRef.current.filter(m => !isEphemeralExpired(m, now))
-            if (kept.length !== messagesRef.current.length) applyMessages(kept)
-            else setTick(n => n + 1)
-        }, 1000)
-        return () => clearInterval(t)
-    }, [applyMessages])
 
     // Keep the view pinned to the newest message unless the user scrolled up.
     useEffect(() => {
@@ -380,94 +244,16 @@ export default function MessagesClient({
         if (sending || (!body && !image)) return
         // Keep the keyboard open on iOS: focus must be requested synchronously in the user gesture.
         textareaRef.current?.focus()
-        if (body.length > MAX_CHARS) {
-            setError(`訊息不能超過 ${MAX_CHARS} 字`)
-            return
-        }
-        setSending(true)
-        setError(null)
-        try {
-            const form = new FormData()
-            form.set("body", body)
-            if (replyTo) form.set("replyToId", replyTo.id)
-            if (ephemeral) form.set("ephemeral", "true")
-            if (image) form.set("image", image)
-            const res = await fetch("/api/messages", { method: "POST", body: form })
-            const data = await res.json().catch(() => ({}))
-            if (res.status === 404 && disguiseEnabled) {
-                onServerLocked()
-                return
-            }
-            if (!res.ok) {
-                setError(typeof data.error === "string" ? data.error : "傳送失敗，請再試一次")
-                return
-            }
+        if (await sendMessage(body, image)) {
             setText("")
             clearImage()
-            acceptSent(data.message as DmMessageDto)
-        } catch {
-            setError("網路異常，請再試一次")
-        } finally {
-            setSending(false)
-        }
-    }
-
-    /** A message the server just stored for me: show it now and protect it from an in-flight poll. */
-    function acceptSent(sent: DmMessageDto) {
-        setReplyTo(null)
-        stickToBottom.current = true
-        localSentRef.current.set(sent.id, Date.now())
-        const liveForSent: LiveState = { id: sent.id, readAt: null, replyGone: false }
-        const liveAll: LiveState[] = [
-            ...messagesRef.current.map(m => ({ id: m.id, readAt: m.readAt, replyGone: m.replyTo === "gone" })),
-            liveForSent,
-        ]
-        applyMessages(reconcileMessages(messagesRef.current, [sent], liveAll))
-    }
-
-    async function sendSticker(sticker: StickerRef) {
-        if (sending) return
-        setSending(true)
-        setError(null)
-        try {
-            const res = await fetch("/api/messages", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ stickerId: sticker.id, replyToId: replyTo?.id ?? undefined, ephemeral }),
-            })
-            const data = await res.json().catch(() => ({}))
-            if (res.status === 404 && disguiseEnabled) {
-                onServerLocked()
-                return
-            }
-            if (!res.ok) {
-                setError(typeof data.error === "string" ? data.error : "傳送失敗，請再試一次")
-                return
-            }
-            acceptSent(data.message as DmMessageDto)
-        } catch {
-            setError("網路異常，請再試一次")
-        } finally {
-            setSending(false)
         }
     }
 
     async function burn() {
-        setBurning(true)
-        try {
-            const res = await fetch("/api/messages", { method: "DELETE" })
-            if (!res.ok) {
-                setError("清除失敗，請再試一次")
-                return
-            }
-            applyMessages([])
-            setReplyTo(null)
+        if (await burnChat()) {
             setActionsFor(null)
             setBurnOpen(false)
-        } catch {
-            setError("網路異常，請再試一次")
-        } finally {
-            setBurning(false)
         }
     }
 

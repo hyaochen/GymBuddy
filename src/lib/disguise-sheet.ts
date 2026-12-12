@@ -64,28 +64,3 @@ function numericOf(expr: string, get: (key: string) => string, depth: number): n
     }
     return total
 }
-
-/** Starting contents: a small, ordinary monthly budget. */
-export const SHEET_SEED: Record<string, string> = {
-    A1: '12 月支出',
-    A3: '項目',
-    B3: '金額',
-    C3: '備註',
-    A4: '房租',
-    B4: '12000',
-    A5: '水電',
-    B5: '1850',
-    C5: '含網路',
-    A6: '伙食',
-    B6: '9600',
-    A7: '交通',
-    B7: '2300',
-    A8: '手機費',
-    B8: '599',
-    A9: '雜支',
-    B9: '1500',
-    A11: '合計',
-    B11: '=SUM(B4:B9)',
-}
-
-export const SHEET_TITLE = '12月預算'

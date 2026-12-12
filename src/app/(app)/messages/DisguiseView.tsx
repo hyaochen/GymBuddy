@@ -1,12 +1,10 @@
 "use client"
 
 import { useCallback, useEffect, useRef, useState } from "react"
-import { SHEET_TITLE } from "@/lib/disguise-sheet"
+import { useIsDesktop } from "@/lib/use-is-desktop"
+import { useForcedTitle } from "@/lib/use-forced-title"
 import DisguisePhone from "./DisguisePhone"
 import DisguiseSheet from "./DisguiseSheet"
-import PinOverlay from "./PinOverlay"
-
-const CHALLENGE_CLIENT_TTL_MS = 2 * 60 * 1000
 
 // Plain grid icon, no brand colours or marks.
 const NEUTRAL_FAVICON =
@@ -17,91 +15,48 @@ const NEUTRAL_FAVICON =
 
 /**
  * What /messages shows while locked. Phone widths get an empty chat, desktop widths a spreadsheet; both
- * send every submitted text to the server probe. A hit opens the PIN step, anything else is ignored.
+ * send every submitted text to the server probe. A hit unlocks right away (the server sets the cookie),
+ * anything else is ignored without a sound.
  */
 export default function DisguiseView({ peerName, onUnlocked }: { peerName: string; onUnlocked: () => void }) {
-    const [challenge, setChallenge] = useState<string | null>(null)
-    const challengeTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+    const [sheetTitle, setSheetTitle] = useState<string | null>(null)
+    const unlockedRef = useRef(false)
+    const desktop = useIsDesktop()
+    useForcedTitle(desktop ? sheetTitle : null)
 
-    const closePin = useCallback(() => {
-        if (challengeTimer.current) clearTimeout(challengeTimer.current)
-        challengeTimer.current = null
-        setChallenge(null)
-    }, [])
-
-    const probe = useCallback(async (text: string): Promise<boolean> => {
-        try {
-            const res = await fetch("/api/messages/disguise/probe", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ text }),
-                cache: "no-store",
-            })
-            const data = await res.json().catch(() => null)
-            if (data && typeof data.c === "string" && data.c) {
-                setChallenge(data.c)
-                if (challengeTimer.current) clearTimeout(challengeTimer.current)
-                challengeTimer.current = setTimeout(() => setChallenge(null), CHALLENGE_CLIENT_TTL_MS)
-                return true
-            }
-        } catch {
-            // behave like a miss
-        }
-        return false
-    }, [])
-
-    const submitPin = useCallback(
-        async (pin: string) => {
-            const c = challenge
-            let ok = false
+    const probe = useCallback(
+        async (text: string): Promise<boolean> => {
             try {
-                const res = await fetch("/api/messages/disguise/unlock", {
+                const res = await fetch("/api/messages/disguise/probe", {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ challenge: c, pin }),
+                    body: JSON.stringify({ text }),
                     cache: "no-store",
                 })
                 const data = await res.json().catch(() => null)
-                ok = !!data && data.ok === true
+                if (data && data.u === true && !unlockedRef.current) {
+                    unlockedRef.current = true
+                    onUnlocked()
+                    return true
+                }
             } catch {
-                ok = false
+                // behave like a miss
             }
-            closePin()
-            if (ok) onUnlocked()
-            // No error of any kind otherwise: the screen just goes back to the disguise.
+            return false
         },
-        [challenge, closePin, onUnlocked],
+        [onUnlocked],
     )
 
+    // Desktop only: the tab icon looks like an ordinary spreadsheet too.
     useEffect(() => {
-        return () => {
-            if (challengeTimer.current) clearTimeout(challengeTimer.current)
-        }
-    }, [])
-
-    // Desktop only: tab title and icon look like an ordinary spreadsheet while disguised.
-    useEffect(() => {
-        const mq = window.matchMedia("(min-width: 768px)")
-        const prevTitle = document.title
+        if (!desktop) return
         const links = Array.from(document.querySelectorAll<HTMLLinkElement>('link[rel~="icon"]'))
         const prevHrefs = links.map(l => l.href)
-        const apply = () => {
-            if (mq.matches) {
-                document.title = SHEET_TITLE
-                for (const l of links) l.href = NEUTRAL_FAVICON
-            } else {
-                document.title = prevTitle
-                links.forEach((l, i) => { l.href = prevHrefs[i] })
-            }
-        }
-        apply()
-        mq.addEventListener("change", apply)
+        for (const l of links) l.href = NEUTRAL_FAVICON
         return () => {
-            mq.removeEventListener("change", apply)
-            document.title = prevTitle
             links.forEach((l, i) => { l.href = prevHrefs[i] })
         }
-    }, [])
+    }, [desktop])
 
     return (
         <>
@@ -109,9 +64,8 @@ export default function DisguiseView({ peerName, onUnlocked }: { peerName: strin
                 <DisguisePhone peerName={peerName} onSubmitText={probe} />
             </div>
             <div className="hidden md:block">
-                <DisguiseSheet onSubmitText={probe} />
+                <DisguiseSheet onSubmitText={probe} onTitle={setSheetTitle} />
             </div>
-            {challenge && <PinOverlay onSubmit={submitPin} onCancel={closePin} />}
         </>
     )
 }
