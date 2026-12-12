@@ -686,6 +686,8 @@ model DmSticker {
   // sha256 of the stored bytes; unique across all packs so the same picture is never stored twice.
   sha256    String   @unique
   sortOrder Int      @default(0)
+  // Search words for the typing suggestions; defaults to words from the upload file name, owner can edit.
+  keywords  String[] @default([])
   createdAt DateTime @default(now())
 
   pack     DmStickerPack    @relation(fields: [packId], references: [id], onDelete: Cascade)

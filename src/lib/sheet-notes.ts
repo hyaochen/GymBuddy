@@ -1,4 +1,5 @@
 import { EPHEMERAL_TTL_MS, type DmMessageDto } from "@/lib/dm-messages"
+import { plainBody } from "@/lib/dm-stickers"
 
 /** Text of the note column (D) for each row of the desktop sheet, kept pure so it can be tested. */
 
@@ -13,7 +14,7 @@ export function clip(text: string, n: number): string {
 /** What a quoted message looks like in a note or in the formula bar. */
 export function quoteSummary(r: { body: string; hasImage: boolean; isSticker?: boolean }): string {
     if (r.isSticker) return "[貼圖]"
-    if (r.body) return clip(r.body, REPLY_NOTE_CHARS)
+    if (r.body) return clip(plainBody(r.body), REPLY_NOTE_CHARS)
     return r.hasImage ? "[圖片]" : ""
 }
 

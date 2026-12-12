@@ -3,7 +3,15 @@ import prisma from '@/lib/prisma'
 import { dmNotFound, requireDmUser } from '@/lib/dm-access'
 import { createRateLimiter } from '@/lib/rate-limiter'
 import { notifyDmRecipient } from '@/lib/dm-notify'
-import { recordStickerUse } from '@/lib/sticker-store'
+import { attachInlineStickers, loadStickerRefs, recordStickerUse, recordStickerUses } from '@/lib/sticker-store'
+import {
+    DM_INLINE_STICKER_MAX,
+    STICKER_TOKEN_RAW_MAX,
+    bodyDisplayLength,
+    extractStickerIds,
+    replaceUnknownTokens,
+    type StickerRef,
+} from '@/lib/dm-stickers'
 import { DM_BODY_MAX_CHARS, DM_IMAGE_MAX_BYTES, validateDmImage } from '@/lib/dm-image'
 import {
     DM_WINDOW,
@@ -107,8 +115,9 @@ export async function GET(req: NextRequest) {
     ])
 
     const incoming = (sinceMs === null ? [...incomingRows].reverse() : incomingRows) as DmRow[]
+    const dtos = await attachInlineStickers(prisma, incoming.map(r => toMessageDto(r, user.id, clearedAt)))
     return json({
-        messages: incoming.map(r => toMessageDto(r, user.id, clearedAt)),
+        messages: dtos,
         live: liveRows.map(r => toLiveState(r, clearedAt)),
         now: now.getTime(),
     })
@@ -161,7 +170,12 @@ export async function POST(req: NextRequest) {
         text = '' // a sticker message carries no text or image
         imageBytes = null
     }
-    if (text.length > DM_BODY_MAX_CHARS) {
+    // Inline stickers: a token counts as one character against the limit; at most DM_INLINE_STICKER_MAX per message.
+    let inlineIds = extractStickerIds(text)
+    if (inlineIds.length > DM_INLINE_STICKER_MAX) {
+        return json({ error: `一則訊息最多 ${DM_INLINE_STICKER_MAX} 個貼圖` }, 400)
+    }
+    if (bodyDisplayLength(text) > DM_BODY_MAX_CHARS || text.length > DM_BODY_MAX_CHARS + DM_INLINE_STICKER_MAX * STICKER_TOKEN_RAW_MAX) {
         return json({ error: `訊息不能超過 ${DM_BODY_MAX_CHARS} 字` }, 400)
     }
     if (!text && !imageBytes && !stickerId) {
@@ -184,6 +198,14 @@ export async function POST(req: NextRequest) {
     if (stickerId) {
         const exists = await prisma.dmSticker.findUnique({ where: { id: stickerId }, select: { id: true } })
         if (!exists) return json({ error: '這個貼圖已不存在' }, 410)
+    }
+
+    // Tokens must point at real stickers; unknown ones become the plain text "[貼圖]" so the message is still sent.
+    let inlineRefs: Record<string, StickerRef> = {}
+    if (inlineIds.length > 0) {
+        inlineRefs = await loadStickerRefs(prisma, inlineIds)
+        text = replaceUnknownTokens(text, new Set(Object.keys(inlineRefs)))
+        inlineIds = extractStickerIds(text)
     }
 
     // A reply must quote a message from this conversation; if it vanished in
@@ -222,11 +244,18 @@ export async function POST(req: NextRequest) {
     })
 
     if (stickerId) await recordStickerUse(prisma, user.id, stickerId)
+    if (inlineIds.length > 0) await recordStickerUses(prisma, user.id, inlineIds)
 
     // Push carries no message text, only who wrote. Fire and forget.
     void notifyDmRecipient(peerId, user.id, user.name, stickerId ? 'sticker' : 'text')
 
-    return json({ message: toMessageDto(created as DmRow, user.id, await getClearedAt(prisma, user.id)) }, 201)
+    const dto = toMessageDto(created as DmRow, user.id, await getClearedAt(prisma, user.id))
+    if (inlineIds.length > 0) {
+        const map: Record<string, StickerRef> = {}
+        for (const id of inlineIds) if (inlineRefs[id]) map[id] = inlineRefs[id]
+        dto.inlineStickers = map
+    }
+    return json({ message: dto }, 201)
 }
 
 // Burn: clear only the caller's own view (peer unaffected). No message, no push, no log.

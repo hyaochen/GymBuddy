@@ -12,9 +12,14 @@ import { DM_WINDOW, EPHEMERAL_TTL_MS, type DmMessageDto } from "@/lib/dm-message
 import { useCall } from "@/components/call/CallProvider"
 import { formatCallRecord } from "@/lib/call-format"
 import { classifyGesture, hasReachedThreshold, swipeOffset, swipeProgress } from "@/lib/dm-swipe"
-import type { StickerRef } from "@/lib/dm-stickers"
+import { plainBody, type StickerRef } from "@/lib/dm-stickers"
 import StickerImage, { StickerRemoved } from "./StickerImage"
 import StickerPanel from "./StickerPanel"
+import StickerComposer from "./StickerComposer"
+import StickerSuggestions from "./StickerSuggestions"
+import { RichText } from "./InlineSticker"
+import { useStickerLibrary } from "./useStickerLibrary"
+import { useStickerCompose } from "./useStickerCompose"
 import { DM_MAX_CHARS, useDmChat } from "./useDmChat"
 
 interface SwipeState {
@@ -31,8 +36,6 @@ interface SwipeState {
 const SWIPE_CLICK_GUARD_MS = 400
 
 const MAX_CHARS = DM_MAX_CHARS
-// 5 lines of text-base/leading-6 (24px) + py-2 (16px) + border (2px).
-const TEXTAREA_MAX_PX = 138
 // iOS keeps the layout viewport and only shrinks the visual one when the keyboard opens.
 const KEYBOARD_GAP_PX = 120
 // The sticker panel is about as tall as the keyboard it replaces; before a keyboard height is known, use this.
@@ -46,7 +49,7 @@ function formatTime(iso: string): string {
 
 function replySummary(r: { body: string; hasImage: boolean; isSticker?: boolean; kind?: string }): string {
     if (r.isSticker || r.kind === "sticker") return "[貼圖]"
-    if (r.body) return r.body
+    if (r.body) return plainBody(r.body)
     return r.hasImage ? "[圖片]" : ""
 }
 
@@ -72,7 +75,6 @@ export default function MessagesClient({
     isStickerAdmin: boolean
     onOpenStickers: () => void
 }) {
-    const [text, setText] = useState("")
     const [image, setImage] = useState<File | null>(null)
     const [imagePreview, setImagePreview] = useState<string | null>(null)
     const [actionsFor, setActionsFor] = useState<string | null>(null)
@@ -108,13 +110,19 @@ export default function MessagesClient({
         sendMessage,
         sendSticker,
         burn: burnChat,
+        usageVersion,
     } = useDmChat({ meId, disguiseEnabled, onServerLocked, onSent: handleSent })
+    const stickerLib = useStickerLibrary(usageVersion, onServerLocked)
+    const { composerRef, text, setText, setComposing, matches, dismissSuggestions, pickSticker } = useStickerCompose({
+        library: stickerLib.library,
+        sendSticker,
+        setError,
+    })
     const messagesRef = useRef<DmMessageDto[]>([])
     useEffect(() => {
         messagesRef.current = messages
     }, [messages])
     const rootRef = useRef<HTMLDivElement>(null)
-    const textareaRef = useRef<HTMLTextAreaElement>(null)
     const [keyboardOpen, setKeyboardOpen] = useState(false)
 
     // Keep the view pinned to the newest message unless the user scrolled up.
@@ -162,14 +170,8 @@ export default function MessagesClient({
         }
     }, [])
 
-    // Grow the textarea with its content (up to ~5 lines), then scroll inside it.
+    // The input grows with its content (the box itself caps the height); keep the newest message in view.
     useEffect(() => {
-        const el = textareaRef.current
-        if (!el) return
-        el.style.height = "auto"
-        const next = Math.min(el.scrollHeight + 2, TEXTAREA_MAX_PX)
-        el.style.height = `${next}px`
-        el.style.overflowY = el.scrollHeight + 2 > TEXTAREA_MAX_PX ? "auto" : "hidden"
         const list = listRef.current
         if (list && stickToBottom.current) list.scrollTop = list.scrollHeight
     }, [text])
@@ -177,18 +179,18 @@ export default function MessagesClient({
     function toggleStickerPanel() {
         if (stickerOpen) {
             setStickerOpen(false)
-            textareaRef.current?.focus()
+            composerRef.current?.focus()
             return
         }
         // Phones: the panel takes the keyboard's place, so drop the keyboard first.
-        textareaRef.current?.blur()
+        composerRef.current?.blur()
         setStickerOpen(true)
         stickToBottom.current = true
         setTimeout(keepPinnedToBottom, 100)
         setTimeout(keepPinnedToBottom, 400)
     }
 
-    function onTextareaFocus() {
+    function onInputFocus() {
         // On phones typing and the panel exclude each other; on wide screens the panel stays.
         if (window.matchMedia("(max-width: 767px)").matches) setStickerOpen(false)
         stickToBottom.current = true
@@ -200,7 +202,7 @@ export default function MessagesClient({
     function onListClick(e: React.MouseEvent<HTMLDivElement>) {
         const target = e.target as HTMLElement
         if (target.closest("button, [role='button'], img, a")) return
-        if (document.activeElement === textareaRef.current) textareaRef.current?.blur()
+        if (composerRef.current?.isFocused()) composerRef.current.blur()
     }
 
     // Images load after the first paint and grow the list; keep the newest message in view.
@@ -241,7 +243,7 @@ export default function MessagesClient({
     }
 
     // Pasted picture: same thumbnail-then-send flow as picking one. Plain text pastes as usual.
-    function onPasteImage(e: React.ClipboardEvent<HTMLTextAreaElement>) {
+    function onPasteImage(e: React.ClipboardEvent) {
         const imgs = getPasteImages(e.clipboardData)
         if (imgs.length === 0) return
         e.preventDefault()
@@ -257,7 +259,7 @@ export default function MessagesClient({
         const body = text.trim()
         if (sending || (!body && !image)) return
         // Keep the keyboard open on iOS: focus must be requested synchronously in the user gesture.
-        textareaRef.current?.focus()
+        composerRef.current?.focus()
         if (await sendMessage(body, image)) {
             setText("")
             clearImage()
@@ -347,7 +349,7 @@ export default function MessagesClient({
         setReplyTo(target)
         setActionsFor(null)
         // Focus inside the gesture so the keyboard opens on iOS.
-        textareaRef.current?.focus()
+        composerRef.current?.focus()
     }
 
     function onBubbleClickCapture(e: React.MouseEvent<HTMLDivElement>) {
@@ -580,7 +582,11 @@ export default function MessagesClient({
                                         className="mb-1 max-h-64 w-auto rounded-lg object-contain"
                                     />
                                 )}
-                                {m.body && <p className="whitespace-pre-wrap break-words">{m.body}</p>}
+                                {m.body && (
+                                    <p className="whitespace-pre-wrap break-words">
+                                        <RichText body={m.body} stickers={m.inlineStickers} onImageLoad={keepPinnedToBottom} />
+                                    </p>
+                                )}
                                 <span
                                     data-swipe-icon
                                     data-reached="false"
@@ -649,6 +655,7 @@ export default function MessagesClient({
                     </div>
                 )}
                 {error && <p role="alert" className="text-xs text-destructive">{error}</p>}
+                <StickerSuggestions matches={matches} variant="bar" onPick={m => void pickSticker(m.sticker, m.term)} />
                 <div className="flex items-end gap-2">
                     <input ref={fileRef} type="file" accept="image/*" className="hidden" onChange={onPickImage} />
                     <button
@@ -689,23 +696,26 @@ export default function MessagesClient({
                     >
                         <Smile className="h-5 w-5" />
                     </button>
-                    <textarea
-                        ref={textareaRef}
+                    <StickerComposer
+                        ref={composerRef}
                         value={text}
-                        onChange={e => setText(e.target.value)}
-                        onKeyDown={e => {
-                            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-                                e.preventDefault()
-                                void send()
+                        onChange={setText}
+                        onEnter={() => void send()}
+                        onEscape={() => {
+                            if (matches.length > 0) {
+                                dismissSuggestions()
+                                return true
                             }
                         }}
-                        onFocus={onTextareaFocus}
                         onPaste={onPasteImage}
-                        enterKeyHint="send"
-                        rows={1}
-                        maxLength={MAX_CHARS}
+                        onFocus={onInputFocus}
+                        onComposingChange={setComposing}
+                        maxChars={MAX_CHARS}
+                        ariaLabel="訊息"
+                        testId="message-input"
                         placeholder={ephemeral ? "閱後即焚訊息" : "輸入訊息"}
-                        className="flex-1 min-h-[42px] resize-none rounded-xl border border-input bg-background px-3 py-2 text-base leading-6 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        placeholderClassName="px-3 py-2 text-base leading-6 border border-transparent"
+                        className="max-h-[138px] min-h-[42px] overflow-y-auto rounded-xl border border-input bg-background px-3 py-2 text-base leading-6 focus-visible:ring-2 focus-visible:ring-ring"
                     />
                     <Button
                         type="button"
@@ -724,7 +734,7 @@ export default function MessagesClient({
             </div>
 
             {stickerOpen && (
-                <StickerPanel heightPx={panelPx} disabled={sending} onPick={s => void sendSticker(s)} onServerLocked={onServerLocked} />
+                <StickerPanel heightPx={panelPx} disabled={sending} lib={stickerLib} onPick={s => void pickSticker(s)} />
             )}
 
             {/* Burn confirmation */}

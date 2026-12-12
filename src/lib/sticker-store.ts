@@ -1,6 +1,9 @@
 import type { PrismaClient } from '@prisma/client'
 import {
     STICKERS_PER_PACK_MAX,
+    defaultKeywordsFromFilename,
+    extractStickerIds,
+    hasStickerToken,
     rankRecent,
     toStickerRef,
     type StickerLibraryDto,
@@ -19,7 +22,7 @@ export async function loadLibrary(db: Db, userId: string): Promise<StickerLibrar
                 name: true,
                 stickers: {
                     orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }],
-                    select: { id: true, sha256: true, width: true, height: true },
+                    select: { id: true, sha256: true, width: true, height: true, keywords: true },
                 },
             },
         }),
@@ -28,7 +31,7 @@ export async function loadLibrary(db: Db, userId: string): Promise<StickerLibrar
             select: {
                 count: true,
                 lastUsedAt: true,
-                sticker: { select: { id: true, sha256: true, width: true, height: true } },
+                sticker: { select: { id: true, sha256: true, width: true, height: true, keywords: true } },
             },
         }),
     ])
@@ -44,7 +47,7 @@ export type AddStickerResult =
     | { status: 'error'; error: string; code: 400 | 404 | 413 }
 
 /** Validate, normalise, de-duplicate (by sha256 of the stored bytes) and store one sticker. */
-export async function addStickerToPack(db: Db, packId: string, bytes: Uint8Array): Promise<AddStickerResult> {
+export async function addStickerToPack(db: Db, packId: string, bytes: Uint8Array, fileName = ''): Promise<AddStickerResult> {
     const pack = await db.dmStickerPack.findUnique({ where: { id: packId }, select: { id: true } })
     if (!pack) return { status: 'error', error: '找不到這個貼圖組', code: 404 }
 
@@ -73,8 +76,9 @@ export async function addStickerToPack(db: Db, packId: string, bytes: Uint8Array
                 animated: s.animated,
                 sha256: s.sha256,
                 sortOrder: (last._max.sortOrder ?? -1) + 1,
+                keywords: defaultKeywordsFromFilename(fileName),
             },
-            select: { id: true, sha256: true, width: true, height: true },
+            select: { id: true, sha256: true, width: true, height: true, keywords: true },
         })
         return { status: 'added', sticker: toStickerRef(row) }
     } catch (err) {
@@ -101,4 +105,53 @@ export async function recordStickerUse(db: Pick<PrismaClient, 'dmStickerUsage'>,
     } catch {
         // ignore
     }
+}
+
+/** Count every sticker use once per occurrence (a sticker used three times in one message counts three). */
+export async function recordStickerUses(db: Pick<PrismaClient, 'dmStickerUsage'>, userId: string, stickerIds: string[]): Promise<void> {
+    const counts = new Map<string, number>()
+    for (const id of stickerIds) counts.set(id, (counts.get(id) ?? 0) + 1)
+    for (const [stickerId, n] of counts) {
+        try {
+            await db.dmStickerUsage.upsert({
+                where: { userId_stickerId: { userId, stickerId } },
+                create: { userId, stickerId, count: n },
+                update: { count: { increment: n }, lastUsedAt: new Date() },
+            })
+        } catch {
+            // a counter problem never fails a send
+        }
+    }
+}
+
+/** Stickers (as client refs) for every id that exists; the rest are simply missing from the map. */
+export async function loadStickerRefs(db: Pick<PrismaClient, 'dmSticker'>, ids: string[]): Promise<Record<string, StickerRef>> {
+    const unique = [...new Set(ids)]
+    if (unique.length === 0) return {}
+    const rows = await db.dmSticker.findMany({ where: { id: { in: unique } }, select: { id: true, sha256: true, width: true, height: true } })
+    const out: Record<string, StickerRef> = {}
+    for (const r of rows) out[r.id] = toStickerRef(r)
+    return out
+}
+
+/** Add `inlineStickers` to every message whose text contains sticker tokens (one query for the whole list). */
+export async function attachInlineStickers<T extends { body: string; inlineStickers?: Record<string, StickerRef> }>(
+    db: Pick<PrismaClient, 'dmSticker'>,
+    messages: T[],
+): Promise<T[]> {
+    const withTokens = messages.filter(m => hasStickerToken(m.body))
+    if (withTokens.length === 0) return messages
+    const refs = await loadStickerRefs(db, withTokens.flatMap(m => extractStickerIds(m.body)))
+    return messages.map(m => {
+        if (!hasStickerToken(m.body)) return m
+        const map: Record<string, StickerRef> = {}
+        for (const id of extractStickerIds(m.body)) if (refs[id]) map[id] = refs[id]
+        return { ...m, inlineStickers: map }
+    })
+}
+
+/** Owner edit: replace one sticker's keyword list. Returns the stored list, or null when the sticker is gone. */
+export async function setStickerKeywords(db: Pick<PrismaClient, 'dmSticker'>, stickerId: string, keywords: string[]): Promise<string[] | null> {
+    const res = await db.dmSticker.updateMany({ where: { id: stickerId }, data: { keywords } })
+    return res.count === 0 ? null : keywords
 }

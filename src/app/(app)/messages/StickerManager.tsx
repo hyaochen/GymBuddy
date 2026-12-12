@@ -1,11 +1,11 @@
 "use client"
 
 import { useCallback, useEffect, useRef, useState } from "react"
-import { ArrowLeft, ChevronDown, ChevronUp, FileArchive, FolderUp, GripVertical, ImagePlus, Loader2, Pencil, Trash2, X } from "lucide-react"
+import { ArrowLeft, ChevronDown, ChevronUp, FileArchive, FolderUp, GripVertical, ImagePlus, Loader2, Pencil, Tags, Trash2, X } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
-import { STICKER_PACK_NAME_MAX, stickerUrl, type StickerLibraryDto, type StickerPackDto } from "@/lib/dm-stickers"
+import { STICKER_PACK_NAME_MAX, STICKER_KEYWORDS_MAX, stickerUrl, type StickerLibraryDto, type StickerPackDto } from "@/lib/dm-stickers"
 import { groupsFromDrop, groupsFromFiles, type UploadGroup } from "@/lib/sticker-upload-client"
 
 const PACK_DRAG_TYPE = "application/x-sticker-pack"
@@ -53,6 +53,9 @@ export default function StickerManager({
     const [deleting, setDeleting] = useState(false)
     const [renaming, setRenaming] = useState<{ id: string; value: string } | null>(null)
     const [notice, setNotice] = useState<string | null>(null)
+    // Keyword editor: which pack and which sticker (by position), and the text being typed.
+    const [kw, setKw] = useState<{ packId: string; index: number; value: string } | null>(null)
+    const [kwSaving, setKwSaving] = useState(false)
     const [reading, setReading] = useState(false)
     const dragPackId = useRef<string | null>(null)
     const filesRef = useRef<HTMLInputElement>(null)
@@ -206,6 +209,52 @@ export default function StickerManager({
         await load()
     }
 
+    // ---------- keywords ----------
+
+    function openKeywords(pack: StickerPackDto, index: number) {
+        const s = pack.stickers[index]
+        if (!s) return
+        setKw({ packId: pack.id, index, value: (s.k ?? []).join(", ") })
+    }
+
+    /** Start at the first sticker that has no keywords yet (or the first one when all have). */
+    function startKeywords(pack: StickerPackDto) {
+        const firstEmpty = pack.stickers.findIndex(s => !s.k || s.k.length === 0)
+        openKeywords(pack, firstEmpty >= 0 ? firstEmpty : 0)
+    }
+
+    async function saveKeywords(pack: StickerPackDto, move: number) {
+        if (!kw || kwSaving) return
+        const cur = pack.stickers[kw.index]
+        if (!cur) return
+        setKwSaving(true)
+        const res = await api(`/api/messages/stickers/${encodeURIComponent(cur.id)}`, {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ keywords: kw.value }),
+        })
+        const data = res && res.ok ? await res.json().catch(() => null) : null
+        setKwSaving(false)
+        if (!data || !Array.isArray(data.keywords)) {
+            flash("關鍵字儲存失敗")
+            return
+        }
+        const saved = data.keywords as string[]
+        setLibrary(lib =>
+            lib
+                ? { ...lib, packs: lib.packs.map(p => (p.id === pack.id ? { ...p, stickers: p.stickers.map(x => (x.id === cur.id ? { ...x, k: saved.length ? saved : undefined } : x)) } : p)) }
+                : lib,
+        )
+        const next = kw.index + move
+        if (next < 0 || next >= pack.stickers.length) {
+            setKw(null)
+            flash("已儲存")
+            return
+        }
+        const target = pack.stickers[next]
+        setKw({ packId: pack.id, index: next, value: (target.k ?? []).join(", ") })
+    }
+
     // ---------- pack management ----------
 
     async function commitRename() {
@@ -252,6 +301,7 @@ export default function StickerManager({
         const res = await api(url, { method: "DELETE" })
         setDeleting(false)
         setConfirm(null)
+        setKw(null)
         if (!res || !res.ok) flash("刪除失敗")
         await load()
     }
@@ -483,6 +533,9 @@ export default function StickerManager({
                                         </button>
                                     )}
                                     <span className="flex-shrink-0 text-xs text-muted-foreground">{p.stickers.length} 張</span>
+                                    <button type="button" aria-label="填關鍵字" title="逐張填關鍵字" data-testid="sticker-kw-start" disabled={p.stickers.length === 0} onClick={() => startKeywords(p)} className="rounded-lg p-2 text-muted-foreground hover:bg-muted disabled:opacity-30">
+                                        <Tags className="h-4 w-4" />
+                                    </button>
                                     <button type="button" aria-label="上移" disabled={idx === 0} onClick={() => reorder(idx, idx - 1)} className="rounded-lg p-2 text-muted-foreground hover:bg-muted disabled:opacity-30">
                                         <ChevronUp className="h-4 w-4" />
                                     </button>
@@ -494,10 +547,24 @@ export default function StickerManager({
                                     </button>
                                 </div>
                                 <div className="mt-2 grid grid-cols-4 gap-2 min-[400px]:grid-cols-5 md:grid-cols-8">
-                                    {p.stickers.map(s => (
-                                        <div key={s.id} className="relative flex aspect-square items-center justify-center rounded-lg bg-muted/40 p-1">
-                                            {/* eslint-disable-next-line @next/next/no-img-element */}
-                                            <img src={stickerUrl(s)} alt="" loading="lazy" draggable={false} className="max-h-full max-w-full object-contain" />
+                                    {p.stickers.map((s, si) => (
+                                        <div key={s.id} className="relative flex flex-col">
+                                            <button
+                                                type="button"
+                                                aria-label="編輯關鍵字"
+                                                data-testid="sticker-tile"
+                                                onClick={() => openKeywords(p, si)}
+                                                className={cn(
+                                                    "flex aspect-square items-center justify-center rounded-lg bg-muted/40 p-1",
+                                                    kw?.packId === p.id && kw.index === si && "ring-2 ring-primary"
+                                                )}
+                                            >
+                                                {/* eslint-disable-next-line @next/next/no-img-element */}
+                                                <img src={stickerUrl(s)} alt="" loading="lazy" draggable={false} className="max-h-full max-w-full object-contain" />
+                                            </button>
+                                            <span data-testid="sticker-kw-caption" className="mt-0.5 h-3.5 truncate text-center text-[10px] leading-[14px] text-muted-foreground">
+                                                {(s.k ?? []).join(" ")}
+                                            </span>
                                             <button
                                                 type="button"
                                                 aria-label="刪除這張"
@@ -510,6 +577,48 @@ export default function StickerManager({
                                     ))}
                                     {p.stickers.length === 0 && <p className="col-span-full text-xs text-muted-foreground">這組是空的</p>}
                                 </div>
+                                {kw?.packId === p.id && p.stickers[kw.index] && (
+                                    <div data-testid="sticker-kw-editor" className="mt-3 flex flex-wrap items-center gap-2 rounded-xl border border-primary/40 bg-muted/30 p-2">
+                                        <div className="flex h-14 w-14 flex-shrink-0 items-center justify-center rounded-lg bg-background p-1">
+                                            {/* eslint-disable-next-line @next/next/no-img-element */}
+                                            <img src={stickerUrl(p.stickers[kw.index])} alt="" draggable={false} className="max-h-full max-w-full object-contain" />
+                                        </div>
+                                        <div className="min-w-0 flex-1 basis-48">
+                                            <p className="text-xs text-muted-foreground">
+                                                關鍵字（逗號或空白分隔，最多 {STICKER_KEYWORDS_MAX} 個）　{kw.index + 1} / {p.stickers.length}
+                                            </p>
+                                            <input
+                                                autoFocus
+                                                data-testid="sticker-kw-input"
+                                                aria-label="貼圖關鍵字"
+                                                value={kw.value}
+                                                disabled={kwSaving}
+                                                onChange={e => setKw({ ...kw, value: e.target.value })}
+                                                onKeyDown={e => {
+                                                    if (e.nativeEvent.isComposing) return
+                                                    if (e.key === "Enter") {
+                                                        e.preventDefault()
+                                                        void saveKeywords(p, 1)
+                                                    } else if (e.key === "Escape") setKw(null)
+                                                }}
+                                                placeholder="例如：好累, 累, 睏"
+                                                className="mt-1 w-full rounded-lg border border-input bg-background px-3 py-2 text-base"
+                                            />
+                                        </div>
+                                        <div className="flex flex-shrink-0 gap-1">
+                                            <Button type="button" variant="outline" size="sm" disabled={kwSaving || kw.index === 0} onClick={() => void saveKeywords(p, -1)}>
+                                                上一張
+                                            </Button>
+                                            <Button type="button" size="sm" data-testid="sticker-kw-next" disabled={kwSaving} onClick={() => void saveKeywords(p, 1)}>
+                                                {kwSaving ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
+                                                {kw.index === p.stickers.length - 1 ? "儲存" : "儲存並下一張"}
+                                            </Button>
+                                            <Button type="button" variant="ghost" size="sm" disabled={kwSaving} onClick={() => setKw(null)}>
+                                                完成
+                                            </Button>
+                                        </div>
+                                    </div>
+                                )}
                             </div>
                         ))}
                     </section>

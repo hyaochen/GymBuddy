@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { useRouter } from "next/navigation"
 import { Loader2, Settings, X } from "lucide-react"
 import { cn } from "@/lib/utils"
@@ -8,6 +8,7 @@ import { useForcedTitle } from "@/lib/use-forced-title"
 import { useCall } from "@/components/call/CallProvider"
 import { compressImageForDm } from "@/lib/dm-client-image"
 import { DM_WINDOW, type DmMessageDto } from "@/lib/dm-messages"
+import { plainBody } from "@/lib/dm-stickers"
 import { PASTE_MULTI_NOTICE, getPasteImages } from "@/lib/dm-paste"
 import { CHAT_COLS_KEY, defaultChatWidths, loadColWidths, saveColWidths } from "@/lib/sheet-cols"
 import { joinNotes, quoteSummary, rowNotes } from "@/lib/sheet-notes"
@@ -17,6 +18,11 @@ import { MenuBar, SheetLogo, SheetTabs, SheetToolbar, type MenuDef } from "./she
 import { ColResizeHandle } from "./sheet-resize"
 import StickerImage from "./StickerImage"
 import StickerPanel from "./StickerPanel"
+import StickerComposer, { type ComposerHandle } from "./StickerComposer"
+import StickerSuggestions from "./StickerSuggestions"
+import { RichText } from "./InlineSticker"
+import { useStickerLibrary } from "./useStickerLibrary"
+import { useStickerCompose } from "./useStickerCompose"
 import { DM_MAX_CHARS, useDmChat } from "./useDmChat"
 
 const FILE_TITLE = "工作紀錄"
@@ -34,7 +40,7 @@ const COL_LABELS = ["A", "B", "C", "D"] as const
 const HELP_ITEMS: [string, string][] = [
     ["送出", "在最後一列的 C 格輸入文字，按 Enter 送出；Shift+Enter 換行。也可以在上方公式列輸入。"],
     ["回覆", "在某一列按右鍵選「回覆」，或在該列連按兩下，或先點選該列再從「編輯」選「回覆所選列」。回覆中公式列左側會顯示引用內容，按 Esc 或按旁邊的 x 取消。"],
-    ["插入圖片與貼圖", "從「插入」選單選「圖片」或「貼圖」。內容格裡的 [圖片]、[貼圖] 可以點開預覽。"],
+    ["插入圖片與貼圖", "從「插入」選單選「圖片」或「貼圖」。格子是空的時候選貼圖會整列送出；格子裡已有文字時，貼圖會插在游標位置，可以連續插入，之後按 Enter 一起送出。打字時如果有相關的貼圖，格子下方會出現建議，點一下即可。內容格裡的 [圖片]、[貼圖] 可以點開預覽。"],
     ["備註欄", "D 欄會標示自己送出的每一列是「未讀」還是「已讀」，以及回覆對象與自動清除倒數。"],
     ["清除工作表", "「編輯」選單 > 「清除工作表」，只會清空自己這一側的內容，無法復原。"],
     ["自動清除", "「資料」選單 > 「自動清除已讀列」。開啟後新送出的列在對方看過約 30 秒後自動清除。"],
@@ -98,7 +104,6 @@ export default function SheetChat({
     const call = useCall()
     const callBusy = !call || call.phase !== "idle"
 
-    const [draft, setDraft] = useState("")
     const [sel, setSel] = useState<string>("input")
     const [menu, setMenu] = useState<{ x: number; y: number; id: string } | null>(null)
     const [pop, setPop] = useState<Pop | null>(null)
@@ -116,16 +121,21 @@ export default function SheetChat({
 
     const scrollRef = useRef<HTMLDivElement>(null)
     const inputRowRef = useRef<HTMLTableRowElement>(null)
-    const cellInput = useRef<HTMLTextAreaElement>(null)
+    const cellRef = useRef<ComposerHandle>(null)
+    const barRef = useRef<ComposerHandle>(null)
+    const [barActive, setBarActive] = useState(false)
+    const cellTdRef = useRef<HTMLTableCellElement>(null)
+    const barWrapRef = useRef<HTMLDivElement>(null)
+    const [anchor, setAnchor] = useState<{ left: number; top: number } | null>(null)
     const fileRef = useRef<HTMLInputElement>(null)
     const stickToBottom = useRef(true)
 
     const focusInput = useCallback(() => {
         setSel("input")
-        requestAnimationFrame(() => cellInput.current?.focus({ preventScroll: true }))
+        requestAnimationFrame(() => cellRef.current?.focus())
         // A re-render (new row arriving, selection change) can land between the click and the focus: try once more.
         setTimeout(() => {
-            if (cellInput.current && document.activeElement !== cellInput.current) cellInput.current.focus({ preventScroll: true })
+            if (cellRef.current && !cellRef.current.isFocused()) cellRef.current.focus()
         }, 120)
     }, [])
 
@@ -136,6 +146,15 @@ export default function SheetChat({
 
     const chat = useDmChat({ meId, disguiseEnabled: true, onServerLocked, onSent: handleSent })
     const { messages, loaded, replyTo, setReplyTo, ephemeral, toggleEphemeral, sending, error, setError, burning, dmNotify, toggleNotify, clockOffset } = chat
+    const stickerLib = useStickerLibrary(chat.usageVersion, onServerLocked)
+    const insertInline = useCallback((s: StickerRef) => (barActive ? barRef : cellRef).current?.insertSticker(s), [barActive])
+    const { text: draft, setText: setDraft, setComposing, matches, dismissSuggestions, pickSticker } = useStickerCompose({
+        library: stickerLib.library,
+        sendSticker: chat.sendSticker,
+        setError,
+        composerRef: cellRef,
+        insert: insertInline,
+    })
 
     // Neutral tab title and icon for as long as the real sheet is on screen.
     useForcedTitle(FILE_TITLE)
@@ -162,7 +181,7 @@ export default function SheetChat({
     }, [])
 
     useEffect(() => {
-        cellInput.current?.focus({ preventScroll: true })
+        cellRef.current?.focus()
     }, [])
 
     // Newest row stays in view unless the reader scrolled up.
@@ -181,7 +200,7 @@ export default function SheetChat({
         if (await chat.sendMessage(draft, null)) setDraft("")
     }
 
-    function onPasteImage(e: React.ClipboardEvent<HTMLTextAreaElement>) {
+    function onPasteImage(e: React.ClipboardEvent) {
         const imgs = getPasteImages(e.clipboardData)
         if (imgs.length === 0) return
         e.preventDefault()
@@ -228,10 +247,6 @@ export default function SheetChat({
         fileRef.current?.click()
     }
 
-    async function pickSticker(s: StickerRef) {
-        if (await chat.sendSticker(s)) setStickerOpen(false)
-    }
-
     async function clearSheet() {
         if (await chat.burn()) {
             setBurnOpen(false)
@@ -255,11 +270,23 @@ export default function SheetChat({
     useEffect(() => {
         if (!replyTo) return
         const onKey = (e: KeyboardEvent) => {
-            if (e.key === "Escape" && !zoom && !stickerOpen && !burnOpen && !helpOpen && !paste) setReplyTo(null)
+            if (e.key === "Escape" && !zoom && !stickerOpen && !burnOpen && !helpOpen && !paste && matches.length === 0) setReplyTo(null)
         }
         window.addEventListener("keydown", onKey)
         return () => window.removeEventListener("keydown", onKey)
-    }, [replyTo, zoom, stickerOpen, burnOpen, helpOpen, paste, setReplyTo])
+    }, [replyTo, zoom, stickerOpen, burnOpen, helpOpen, paste, matches.length, setReplyTo])
+
+    useEffect(() => {
+        if (!stickerOpen) return
+        const onKey = (e: KeyboardEvent) => {
+            if (e.key === "Escape") {
+                setStickerOpen(false)
+                focusInput()
+            }
+        }
+        window.addEventListener("keydown", onKey)
+        return () => window.removeEventListener("keydown", onKey)
+    }, [stickerOpen, focusInput])
 
     useEffect(() => {
         if (!paste) return
@@ -272,7 +299,7 @@ export default function SheetChat({
 
     function copyText(m: DmMessageDto) {
         setMenu(null)
-        const value = m.body || (m.hasImage ? "[圖片]" : m.kind === "sticker" ? "[貼圖]" : "")
+        const value = m.body ? plainBody(m.body) : m.hasImage ? "[圖片]" : m.kind === "sticker" ? "[貼圖]" : ""
         void navigator.clipboard?.writeText(value).catch(() => undefined)
     }
 
@@ -339,7 +366,7 @@ export default function SheetChat({
         [isStickerAdmin, ephemeral, dmNotify, callBusy, call, onOpenDisguiseSettings, onOpenStickers, replyable],
     )
 
-    const barValue = selMsg ? selMsg.body || (selMsg.hasImage ? "[圖片]" : selMsg.kind === "sticker" ? "[貼圖]" : "") : draft
+    const barSelBody = selMsg ? selMsg.body || (selMsg.hasImage ? "[圖片]" : selMsg.kind === "sticker" ? "[貼圖]" : "") : ""
 
     const rowHead = (n: number, active: boolean) => (
         <th
@@ -353,16 +380,32 @@ export default function SheetChat({
         </th>
     )
 
-    function onComposeKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>) {
-        if (e.nativeEvent.isComposing) return
-        if (e.key === "Enter" && !e.shiftKey) {
-            e.preventDefault()
-            void send()
-        } else if (e.key === "Escape" && replyTo) {
-            e.preventDefault()
-            setReplyTo(null)
+    // Esc closes the typing suggestions first, then cancels a reply.
+    function onComposeEscape(): boolean {
+        if (matches.length > 0) {
+            dismissSuggestions()
+            return true
         }
+        if (replyTo) {
+            setReplyTo(null)
+            return true
+        }
+        return false
     }
+
+    // Where the suggestion list hangs: under whichever of the cell or the formula bar is being typed in.
+    useLayoutEffect(() => {
+        if (matches.length === 0) {
+            setAnchor(null)
+            return
+        }
+        const host = barActive ? barWrapRef.current : cellTdRef.current
+        if (!host) return
+        const r = host.getBoundingClientRect()
+        const below = r.bottom + 2
+        const top = below + 64 > window.innerHeight ? Math.max(4, r.top - 64) : below
+        setAnchor({ left: Math.max(4, Math.min(r.left, window.innerWidth - 8 * 48 - 24)), top })
+    }, [matches.length, barActive, draft, messages.length])
 
     return (
         <div data-testid="sheet-chat" className="fixed inset-0 z-[55] flex flex-col bg-white text-[13px] text-slate-800" style={{ colorScheme: "light" }}>
@@ -408,21 +451,35 @@ export default function SheetChat({
                         </button>
                     </span>
                 )}
-                <textarea
-                    aria-label="公式列"
-                    data-testid="formula-bar"
-                    rows={1}
-                    value={barValue}
-                    readOnly={!!selMsg}
-                    onChange={e => setDraft(e.target.value)}
-                    onKeyDown={selMsg ? undefined : onComposeKeyDown}
-                    onPaste={selMsg ? undefined : onPasteImage}
-                    onFocus={() => { if (selMsg) focusInput() }}
-                    maxLength={DM_MAX_CHARS}
-                    autoComplete="off"
-                    spellCheck={false}
-                    className="h-7 min-w-0 flex-1 resize-none overflow-hidden whitespace-nowrap bg-transparent px-1 leading-7 text-slate-900 focus:outline-none"
-                />
+                {selMsg ? (
+                    <div
+                        data-testid="formula-bar"
+                        aria-label="公式列"
+                        onMouseDown={e => { e.preventDefault(); focusInput() }}
+                        className="h-7 min-w-0 flex-1 overflow-hidden whitespace-nowrap px-1 leading-7 text-slate-900"
+                    >
+                        <RichText body={barSelBody} stickers={selMsg.inlineStickers} />
+                    </div>
+                ) : (
+                    <div ref={barWrapRef} className="flex min-w-0 flex-1">
+                        <StickerComposer
+                            ref={barRef}
+                            value={draft}
+                            onChange={setDraft}
+                            onEnter={() => void send()}
+                            onEscape={onComposeEscape}
+                            onPaste={onPasteImage}
+                            onFocus={() => setBarActive(true)}
+                            onComposingChange={setComposing}
+                            maxChars={DM_MAX_CHARS}
+                            ariaLabel="公式列"
+                            testId="formula-bar"
+                            singleLine
+                            enterKeyHint="enter"
+                            className="h-7 px-1 leading-7 text-slate-900"
+                        />
+                    </div>
+                )}
             </div>
 
             {/* Grid */}
@@ -519,7 +576,11 @@ export default function SheetChat({
                                             <span>{meetingRecord(m.call)}</span>
                                         ) : (
                                             <>
-                                                {m.body && <span className="whitespace-pre-wrap break-words">{m.body}</span>}
+                                                {m.body && (
+                                                    <span className="whitespace-pre-wrap break-words">
+                                                        <RichText body={m.body} stickers={m.inlineStickers} />
+                                                    </span>
+                                                )}
                                                 {m.body && (m.hasImage || m.kind === "sticker") && <br />}
                                                 {m.hasImage && (
                                                     <button
@@ -563,27 +624,27 @@ export default function SheetChat({
                             <td className="border-b border-r border-slate-200" />
                             <td className="border-b border-r border-slate-200" />
                             <td
+                                ref={cellTdRef}
                                 onMouseDown={() => setSel("input")}
                                 className={cn(
                                     "relative border-b border-r border-slate-200 p-0",
                                     sel === "input" && "outline outline-2 -outline-offset-1 outline-indigo-600",
                                 )}
                             >
-                                <textarea
-                                    ref={cellInput}
-                                    data-testid="cell-input"
-                                    aria-label={`儲存格 C${composeRowNo}`}
-                                    rows={1}
+                                <StickerComposer
+                                    ref={cellRef}
                                     value={draft}
-                                    maxLength={DM_MAX_CHARS}
-                                    onChange={e => setDraft(e.target.value)}
-                                    onKeyDown={onComposeKeyDown}
+                                    onChange={setDraft}
+                                    onEnter={() => void send()}
+                                    onEscape={onComposeEscape}
                                     onPaste={onPasteImage}
-                                    onFocus={() => setSel("input")}
-                                    autoComplete="off"
-                                    spellCheck={false}
-                                    style={{ height: `${Math.max(1, draft.split("\n").length) * 24}px` }}
-                                    className="block w-full resize-none overflow-hidden bg-transparent px-2 leading-6 text-slate-900 focus:outline-none"
+                                    onFocus={() => { setSel("input"); setBarActive(false) }}
+                                    onComposingChange={setComposing}
+                                    maxChars={DM_MAX_CHARS}
+                                    ariaLabel={`儲存格 C${composeRowNo}`}
+                                    testId="cell-input"
+                                    enterKeyHint="enter"
+                                    className="min-h-6 px-2 leading-6 text-slate-900"
                                 />
                             </td>
                             <td className="border-b border-r border-slate-200 px-2 text-xs leading-6 text-slate-400">
@@ -699,6 +760,16 @@ export default function SheetChat({
                 </div>
             )}
 
+            {/* Typing suggestions: autocomplete style list under the cell (or the formula bar) */}
+            {anchor && matches.length > 0 && (
+                <StickerSuggestions
+                    matches={matches}
+                    variant="popup"
+                    style={{ position: "fixed", left: anchor.left, top: anchor.top, zIndex: 58 }}
+                    onPick={m => void pickSticker(m.sticker, m.term)}
+                />
+            )}
+
             {/* Insert > Sticker */}
             {stickerOpen && (
                 <div className="fixed inset-0 z-[62] flex items-center justify-center bg-slate-900/30" onMouseDown={() => setStickerOpen(false)}>
@@ -715,7 +786,7 @@ export default function SheetChat({
                                 <X className="h-4 w-4" />
                             </button>
                         </div>
-                        <StickerPanel sheet heightPx={288} disabled={sending} onPick={s => void pickSticker(s)} onServerLocked={onServerLocked} />
+                        <StickerPanel sheet heightPx={288} disabled={sending} lib={stickerLib} onPick={s => void pickSticker(s)} />
                     </div>
                 </div>
             )}

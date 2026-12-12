@@ -1,6 +1,6 @@
 import type { Prisma, PrismaClient } from '@prisma/client'
 import { isCallType, CALL_RESULTS, type CallResult, type CallType } from '@/lib/call-format'
-import { toStickerRef, type StickerRef } from '@/lib/dm-stickers'
+import { plainBody, toStickerRef, type StickerRef } from '@/lib/dm-stickers'
 
 /** An ephemeral message disappears this long after the receiver read it. */
 export const EPHEMERAL_TTL_MS = 30_000
@@ -107,6 +107,8 @@ export interface DmMessageDto {
     /** kind 'sticker' only: null means the sticker was deleted ("sticker removed") */
     sticker?: StickerRef | null
     body: string
+    /** Text messages with `[[s:id]]` tokens: the stickers that still exist, by id (a missing id = deleted). */
+    inlineStickers?: Record<string, StickerRef>
     hasImage: boolean
     ephemeral: boolean
     readAt: string | null
@@ -159,7 +161,7 @@ export function toMessageDto(row: DmRow, meId: string, clearedAt: Date | null = 
         if (row.replyToId && row.replyTo && !isReplyGone(row, clearedAt)) {
             replyTo = {
                 id: row.replyTo.id,
-                body: row.replyTo.body.slice(0, SNIPPET_LEN),
+                body: Array.from(plainBody(row.replyTo.body)).slice(0, SNIPPET_LEN).join(''),
                 hasImage: row.replyTo.imageMime !== null,
                 ...(row.replyTo.kind === 'sticker' ? { isSticker: true } : {}),
                 mine: row.replyTo.senderId === meId,

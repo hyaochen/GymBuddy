@@ -10,7 +10,7 @@ import {
     type DmMessageDto,
     type LiveState,
 } from "@/lib/dm-messages"
-import type { StickerRef } from "@/lib/dm-stickers"
+import { DM_INLINE_STICKER_MAX, bodyDisplayLength, extractStickerIds, hasStickerToken, type StickerRef } from "@/lib/dm-stickers"
 
 const POLL_MS = 3000
 export const DM_MAX_CHARS = 2000
@@ -47,6 +47,8 @@ export function useDmChat({
     const [error, setError] = useState<string | null>(null)
     const [burning, setBurning] = useState(false)
     const [dmNotify, setDmNotify] = useState<boolean | null>(null)
+    // Bumped whenever a sticker (big or inline) was just stored, so the library (frequently used) reloads.
+    const [usageVersion, setUsageVersion] = useState(0)
     const [, setTick] = useState(0)
 
     const messagesRef = useRef<DmMessageDto[]>([])
@@ -194,6 +196,7 @@ export function useDmChat({
     /** A message the server just stored for me: show it now and protect it from an in-flight poll. */
     function acceptSent(sent: DmMessageDto) {
         setReplyTo(null)
+        if (sent.kind === "sticker" || hasStickerToken(sent.body)) setUsageVersion(v => v + 1)
         localSentRef.current.set(sent.id, Date.now())
         const liveForSent: LiveState = { id: sent.id, readAt: null, replyGone: false }
         const liveAll: LiveState[] = [
@@ -232,8 +235,12 @@ export function useDmChat({
     async function sendMessage(rawBody: string, image: File | null): Promise<boolean> {
         const body = rawBody.trim()
         if (sending || (!body && !image)) return false
-        if (body.length > DM_MAX_CHARS) {
+        if (bodyDisplayLength(body) > DM_MAX_CHARS) {
             setError(`訊息不能超過 ${DM_MAX_CHARS} 字`)
+            return false
+        }
+        if (extractStickerIds(body).length > DM_INLINE_STICKER_MAX) {
+            setError(`一則訊息最多 ${DM_INLINE_STICKER_MAX} 個貼圖`)
             return false
         }
         const form = new FormData()
@@ -288,6 +295,7 @@ export function useDmChat({
         clockOffset,
         sendMessage,
         sendSticker,
+        usageVersion,
         burn,
     }
 }

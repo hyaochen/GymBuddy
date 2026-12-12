@@ -1,14 +1,16 @@
 "use client"
 
-import { useEffect, useState } from "react"
+import { useState } from "react"
 import { Clock, Loader2 } from "lucide-react"
 import { cn } from "@/lib/utils"
-import { stickerUrl, type StickerLibraryDto, type StickerRef } from "@/lib/dm-stickers"
+import { stickerUrl, type StickerRef } from "@/lib/dm-stickers"
+import type { StickerLibraryState } from "./useStickerLibrary"
 
-const EMPTY: StickerLibraryDto = { packs: [], recent: [] }
+const EMPTY_LIB: StickerLibraryState = { library: { packs: [], recent: [] }, loading: false, failed: false }
 
 /**
  * LINE style sticker picker: a tab row (frequently used first, then one tab per pack) over a grid.
+ * The data comes from useStickerLibrary (shared with the typing suggestions and refreshed after every send).
  * `fake` renders the same frame with nothing in it and never touches the network; the disguise screen uses it.
  */
 export default function StickerPanel({
@@ -16,42 +18,19 @@ export default function StickerPanel({
     fake = false,
     sheet = false,
     disabled = false,
+    lib = EMPTY_LIB,
     onPick,
-    onServerLocked,
 }: {
     heightPx: number
     fake?: boolean
     /** Spreadsheet look (slate, no theme colours) for the desktop sheet view. */
     sheet?: boolean
     disabled?: boolean
+    lib?: StickerLibraryState
     onPick?: (sticker: StickerRef) => void
-    onServerLocked?: () => void
 }) {
-    const [library, setLibrary] = useState<StickerLibraryDto>(EMPTY)
-    const [loading, setLoading] = useState(!fake)
-    const [failed, setFailed] = useState(false)
     const [tab, setTab] = useState<string | null>(null)
-
-    useEffect(() => {
-        if (fake) return
-        let cancelled = false
-        fetch("/api/messages/stickers", { cache: "no-store" })
-            .then(async res => {
-                if (res.headers.get("X-DM-Locked") === "1" || res.status === 404) {
-                    onServerLocked?.()
-                    return null
-                }
-                if (!res.ok) throw new Error("load failed")
-                return (await res.json()) as StickerLibraryDto
-            })
-            .then(data => {
-                if (cancelled || !data) return
-                setLibrary({ packs: data.packs ?? [], recent: data.recent ?? [] })
-            })
-            .catch(() => { if (!cancelled) setFailed(true) })
-            .finally(() => { if (!cancelled) setLoading(false) })
-        return () => { cancelled = true }
-    }, [fake, onServerLocked])
+    const { library, loading, failed } = lib
 
     const muted = sheet ? "text-slate-500" : "text-muted-foreground"
     const packs = library.packs
@@ -139,6 +118,7 @@ export default function StickerPanel({
                                 data-testid="sticker-cell"
                                 disabled={disabled}
                                 aria-label="傳送貼圖"
+                                onMouseDown={e => e.preventDefault()}
                                 onClick={() => onPick?.(s)}
                                 className={cn(
                                     "flex aspect-square items-center justify-center rounded-lg p-1 disabled:opacity-50",
