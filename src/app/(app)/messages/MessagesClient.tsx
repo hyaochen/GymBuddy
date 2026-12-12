@@ -173,6 +173,12 @@ export default function MessagesClient({ meId, peerName }: { meId: string; peerN
         if (el && stickToBottom.current) el.scrollTop = el.scrollHeight
     }, [messages, loaded])
 
+    // Images load after the first paint and grow the list; keep the newest message in view.
+    function keepPinnedToBottom() {
+        const el = listRef.current
+        if (el && stickToBottom.current) el.scrollTop = el.scrollHeight
+    }
+
     function onScroll() {
         const el = listRef.current
         if (!el) return
@@ -272,10 +278,11 @@ export default function MessagesClient({ meId, peerName }: { meId: string; peerN
 
     const lastMineId = [...messages].reverse().find(m => m.mine)?.id
 
+    // Container fills <main> exactly: mobile = viewport - TopBar (3.5625rem) - BottomNav (4rem + safe-area); md = viewport - TopBar.
     return (
-        <div className="flex flex-col h-[calc(100dvh-9.5rem)] md:h-[calc(100dvh-4rem)] -my-4 md:my-0 -mx-4 md:mx-0">
+        <div className="flex flex-col overflow-hidden h-[calc(100dvh-7.5625rem-env(safe-area-inset-bottom,0px))] md:h-[calc(100dvh-3.5625rem)] -my-4 -mx-4 md:mx-0">
             {/* Header */}
-            <div className="flex items-center gap-2 px-3 py-2 border-b border-border">
+            <div className="flex flex-shrink-0 items-center gap-2 px-3 py-2 border-b border-border bg-background">
                 <Link href="/social" aria-label="返回社交" className="p-2 -ml-1 rounded-lg text-muted-foreground hover:text-foreground">
                     <ArrowLeft className="h-5 w-5" />
                 </Link>
@@ -306,7 +313,7 @@ export default function MessagesClient({ meId, peerName }: { meId: string; peerN
             </div>
 
             {/* Messages */}
-            <div ref={listRef} onScroll={onScroll} className="flex-1 overflow-y-auto px-3 py-3 space-y-2">
+            <div ref={listRef} onScroll={onScroll} className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-3 py-3 space-y-2">
                 {!loaded && (
                     <div className="flex justify-center py-8 text-muted-foreground">
                         <Loader2 className="h-5 w-5 animate-spin" />
@@ -364,6 +371,7 @@ export default function MessagesClient({ meId, peerName }: { meId: string; peerN
                                         src={`/api/messages/${m.id}/image`}
                                         alt="傳送的圖片"
                                         loading="lazy"
+                                        onLoad={keepPinnedToBottom}
                                         onClick={e => { e.stopPropagation(); setLightbox(`/api/messages/${m.id}/image`) }}
                                         className="mb-1 max-h-64 w-auto rounded-lg object-contain"
                                     />
@@ -396,7 +404,7 @@ export default function MessagesClient({ meId, peerName }: { meId: string; peerN
             </div>
 
             {/* Composer */}
-            <div className="border-t border-border px-3 pt-2 pb-2 space-y-2">
+            <div className="flex-shrink-0 border-t border-border bg-background px-3 pt-2 pb-2 space-y-2">
                 {replyTo && (
                     <div className="flex items-start gap-2 rounded-lg bg-muted px-3 py-1.5 text-xs">
                         <div className="flex-1 min-w-0">

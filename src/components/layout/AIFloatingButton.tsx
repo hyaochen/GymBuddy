@@ -23,7 +23,8 @@ export default function AIFloatingButton() {
     }
 
     // Don't show on the AI page itself (moved AFTER hooks)
-    if (pathname.startsWith("/ai")) return null
+    // Also hidden on the DM chat: it floats over the composer's send button.
+    if (pathname.startsWith("/ai") || pathname.startsWith("/messages")) return null
 
     return (
         <Link
