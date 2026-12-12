@@ -15,6 +15,20 @@ import {
     type DmMessageDto,
     type LiveState,
 } from "@/lib/dm-messages"
+import { classifyGesture, hasReachedThreshold, swipeOffset, swipeProgress } from "@/lib/dm-swipe"
+
+interface SwipeState {
+    id: string
+    pointerId: number
+    startX: number
+    startY: number
+    mode: "pending" | "swipe" | "ignore"
+    reached: boolean
+    dx: number
+}
+
+// A click arriving within this window after a swipe ended is the browser's synthetic click: drop it.
+const SWIPE_CLICK_GUARD_MS = 400
 
 const POLL_MS = 3000
 const MAX_CHARS = 2000
@@ -337,6 +351,92 @@ export default function MessagesClient({ meId, peerName }: { meId: string; peerN
         }
     }
 
+    const swipeRef = useRef<SwipeState | null>(null)
+    const suppressClickUntil = useRef(0)
+
+    function paintSwipe(el: HTMLElement, dx: number, reached: boolean) {
+        el.style.transition = "none"
+        el.style.transform = `translateX(${-swipeOffset(dx)}px)`
+        const icon = el.querySelector<HTMLElement>("[data-swipe-icon]")
+        if (icon) {
+            icon.style.opacity = String(swipeProgress(dx))
+            icon.dataset.reached = reached ? "true" : "false"
+        }
+    }
+
+    function resetSwipePaint(el: HTMLElement) {
+        el.style.transition = "transform 200ms ease-out"
+        el.style.transform = ""
+        const icon = el.querySelector<HTMLElement>("[data-swipe-icon]")
+        if (icon) {
+            icon.style.opacity = "0"
+            icon.dataset.reached = "false"
+        }
+    }
+
+    function onBubblePointerDown(e: React.PointerEvent<HTMLDivElement>, m: DmMessageDto) {
+        // Touch / pen only: desktop keeps click-to-reply and normal text selection.
+        if (e.pointerType === "mouse" || !e.isPrimary) return
+        swipeRef.current = { id: m.id, pointerId: e.pointerId, startX: e.clientX, startY: e.clientY, mode: "pending", reached: false, dx: 0 }
+    }
+
+    function onBubblePointerMove(e: React.PointerEvent<HTMLDivElement>) {
+        const s = swipeRef.current
+        if (!s || s.pointerId !== e.pointerId || s.mode === "ignore") return
+        const dx = e.clientX - s.startX
+        const dy = e.clientY - s.startY
+        if (s.mode === "pending") {
+            const kind = classifyGesture(dx, dy)
+            if (kind === "pending") return
+            if (kind !== "swipe") {
+                s.mode = "ignore"
+                return
+            }
+            s.mode = "swipe"
+            try {
+                e.currentTarget.setPointerCapture(e.pointerId)
+            } catch {
+                // element may be gone or capture unsupported; the gesture still works without it
+            }
+        }
+        s.dx = dx
+        const reached = hasReachedThreshold(dx)
+        if (reached && !s.reached && typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+            try {
+                navigator.vibrate(10)
+            } catch {
+                // vibration is best effort
+            }
+        }
+        s.reached = reached
+        paintSwipe(e.currentTarget, dx, reached)
+    }
+
+    function endSwipe(e: React.PointerEvent<HTMLDivElement>, cancelled: boolean) {
+        const s = swipeRef.current
+        if (!s || s.pointerId !== e.pointerId) return
+        swipeRef.current = null
+        if (s.mode !== "swipe") return
+        // A swipe never doubles as a tap.
+        suppressClickUntil.current = Date.now() + SWIPE_CLICK_GUARD_MS
+        resetSwipePaint(e.currentTarget)
+        if (cancelled || !hasReachedThreshold(s.dx)) return
+        // The message may have been burned / expired while the finger was down.
+        const target = messagesRef.current.find(x => x.id === s.id)
+        if (!target) return
+        setReplyTo(target)
+        setActionsFor(null)
+        // Focus inside the gesture so the keyboard opens on iOS.
+        textareaRef.current?.focus()
+    }
+
+    function onBubbleClickCapture(e: React.MouseEvent<HTMLDivElement>) {
+        if (Date.now() < suppressClickUntil.current) {
+            e.stopPropagation()
+            e.preventDefault()
+        }
+    }
+
     function jumpTo(id: string) {
         const el = document.getElementById(`dm-${id}`)
         if (!el) return
@@ -386,7 +486,7 @@ export default function MessagesClient({ meId, peerName }: { meId: string; peerN
             </div>
 
             {/* Messages */}
-            <div ref={listRef} onScroll={onScroll} onClick={onListClick} className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-3 py-3 space-y-2">
+            <div ref={listRef} onScroll={onScroll} onClick={onListClick} className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-contain px-3 py-3 space-y-2">
                 {!loaded && (
                     <div className="flex justify-center py-8 text-muted-foreground">
                         <Loader2 className="h-5 w-5 animate-spin" />
@@ -408,10 +508,16 @@ export default function MessagesClient({ meId, peerName }: { meId: string; peerN
                             <div
                                 role="button"
                                 tabIndex={0}
+                                onClickCapture={onBubbleClickCapture}
                                 onClick={() => setActionsFor(a => (a === m.id ? null : m.id))}
                                 onKeyDown={e => { if (e.key === "Enter") setActionsFor(a => (a === m.id ? null : m.id)) }}
+                                onPointerDown={e => onBubblePointerDown(e, m)}
+                                onPointerMove={onBubblePointerMove}
+                                onPointerUp={e => endSwipe(e, false)}
+                                onPointerCancel={e => endSwipe(e, true)}
+                                onLostPointerCapture={e => { if (e.target === e.currentTarget) endSwipe(e, true) }}
                                 className={cn(
-                                    "max-w-[80%] rounded-2xl px-3 py-2 text-sm cursor-pointer transition-shadow",
+                                    "relative max-w-[80%] rounded-2xl px-3 py-2 text-sm cursor-pointer transition-shadow touch-pan-y",
                                     m.mine ? "bg-primary text-primary-foreground rounded-br-sm" : "bg-muted text-foreground rounded-bl-sm",
                                     highlightId === m.id && "ring-2 ring-ring"
                                 )}
@@ -450,6 +556,15 @@ export default function MessagesClient({ meId, peerName }: { meId: string; peerN
                                     />
                                 )}
                                 {m.body && <p className="whitespace-pre-wrap break-words">{m.body}</p>}
+                                <span
+                                    data-swipe-icon
+                                    data-reached="false"
+                                    aria-hidden="true"
+                                    style={{ opacity: 0 }}
+                                    className="pointer-events-none absolute left-full top-1/2 ml-3 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-full bg-muted text-muted-foreground transition-[transform,background-color,color] duration-150 data-[reached=true]:scale-125 data-[reached=true]:bg-primary data-[reached=true]:text-primary-foreground"
+                                >
+                                    <Reply className="h-4 w-4" />
+                                </span>
                             </div>
                             <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-muted-foreground">
                                 {m.ephemeral && (
