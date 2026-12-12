@@ -18,6 +18,10 @@ import {
 
 const POLL_MS = 3000
 const MAX_CHARS = 2000
+// 5 lines of text-base/leading-6 (24px) + py-2 (16px) + border (2px).
+const TEXTAREA_MAX_PX = 138
+// iOS keeps the layout viewport and only shrinks the visual one when the keyboard opens.
+const KEYBOARD_GAP_PX = 120
 
 interface PollResponse {
     messages: DmMessageDto[]
@@ -84,6 +88,9 @@ export default function MessagesClient({ meId, peerName }: { meId: string; peerN
     const stickToBottom = useRef(true)
     const fileRef = useRef<HTMLInputElement>(null)
     const pollingRef = useRef(false)
+    const rootRef = useRef<HTMLDivElement>(null)
+    const textareaRef = useRef<HTMLTextAreaElement>(null)
+    const [keyboardOpen, setKeyboardOpen] = useState(false)
 
     const storageKey = `gymbuddy-dm-ephemeral:${meId}`
 
@@ -173,6 +180,66 @@ export default function MessagesClient({ meId, peerName }: { meId: string; peerN
         if (el && stickToBottom.current) el.scrollTop = el.scrollHeight
     }, [messages, loaded])
 
+    // Full-screen chat on mobile: size the container to the visual viewport so the header stays at the
+    // top and the composer sits right above the keyboard. The page itself must not scroll.
+    useEffect(() => {
+        const vv = window.visualViewport
+        const root = rootRef.current
+        const html = document.documentElement
+        const body = document.body
+        const prev = { html: html.style.overflow, body: body.style.overflow }
+        html.style.overflow = "hidden"
+        body.style.overflow = "hidden"
+        const apply = () => {
+            if (!root) return
+            if (vv) {
+                root.style.setProperty("--dm-h", `${Math.round(vv.height)}px`)
+                root.style.setProperty("--dm-top", `${Math.round(vv.offsetTop)}px`)
+                setKeyboardOpen(window.innerHeight - vv.height > KEYBOARD_GAP_PX)
+            }
+            // iOS may scroll the layout viewport to reveal the focused field; keep it pinned.
+            if (window.scrollY !== 0 || window.scrollX !== 0) window.scrollTo(0, 0)
+            const el = listRef.current
+            if (el && stickToBottom.current) el.scrollTop = el.scrollHeight
+        }
+        apply()
+        vv?.addEventListener("resize", apply)
+        vv?.addEventListener("scroll", apply)
+        window.addEventListener("resize", apply)
+        return () => {
+            vv?.removeEventListener("resize", apply)
+            vv?.removeEventListener("scroll", apply)
+            window.removeEventListener("resize", apply)
+            html.style.overflow = prev.html
+            body.style.overflow = prev.body
+        }
+    }, [])
+
+    // Grow the textarea with its content (up to ~5 lines), then scroll inside it.
+    useEffect(() => {
+        const el = textareaRef.current
+        if (!el) return
+        el.style.height = "auto"
+        const next = Math.min(el.scrollHeight + 2, TEXTAREA_MAX_PX)
+        el.style.height = `${next}px`
+        el.style.overflowY = el.scrollHeight + 2 > TEXTAREA_MAX_PX ? "auto" : "hidden"
+        const list = listRef.current
+        if (list && stickToBottom.current) list.scrollTop = list.scrollHeight
+    }, [text])
+
+    function onTextareaFocus() {
+        stickToBottom.current = true
+        // The keyboard animates in; re-pin once it has settled.
+        setTimeout(keepPinnedToBottom, 100)
+        setTimeout(keepPinnedToBottom, 400)
+    }
+
+    function onListClick(e: React.MouseEvent<HTMLDivElement>) {
+        const target = e.target as HTMLElement
+        if (target.closest("button, [role='button'], img, a")) return
+        if (document.activeElement === textareaRef.current) textareaRef.current?.blur()
+    }
+
     // Images load after the first paint and grow the list; keep the newest message in view.
     function keepPinnedToBottom() {
         const el = listRef.current
@@ -213,6 +280,8 @@ export default function MessagesClient({ meId, peerName }: { meId: string; peerN
     async function send() {
         const body = text.trim()
         if (sending || (!body && !image)) return
+        // Keep the keyboard open on iOS: focus must be requested synchronously in the user gesture.
+        textareaRef.current?.focus()
         if (body.length > MAX_CHARS) {
             setError(`訊息不能超過 ${MAX_CHARS} 字`)
             return
@@ -278,9 +347,13 @@ export default function MessagesClient({ meId, peerName }: { meId: string; peerN
 
     const lastMineId = [...messages].reverse().find(m => m.mine)?.id
 
-    // Container fills <main> exactly: mobile = viewport - TopBar (3.5625rem) - BottomNav (4rem + safe-area); md = viewport - TopBar.
+    // Mobile: fixed full-screen over TopBar/BottomNav, sized by visualViewport (--dm-h / --dm-top set in an effect).
+    // md and up: fills <main> exactly (viewport - TopBar 3.5625rem).
     return (
-        <div className="flex flex-col overflow-hidden h-[calc(100dvh-7.5625rem-env(safe-area-inset-bottom,0px))] md:h-[calc(100dvh-3.5625rem)] -my-4 -mx-4 md:mx-0">
+        <div
+            ref={rootRef}
+            className="fixed inset-x-0 z-[45] top-[var(--dm-top,0px)] h-[var(--dm-h,100dvh)] flex flex-col overflow-hidden bg-background md:static md:z-auto md:top-auto md:h-[calc(100dvh-3.5625rem)] md:-my-4"
+        >
             {/* Header */}
             <div className="flex flex-shrink-0 items-center gap-2 px-3 py-2 border-b border-border bg-background">
                 <Link href="/social" aria-label="返回社交" className="p-2 -ml-1 rounded-lg text-muted-foreground hover:text-foreground">
@@ -313,7 +386,7 @@ export default function MessagesClient({ meId, peerName }: { meId: string; peerN
             </div>
 
             {/* Messages */}
-            <div ref={listRef} onScroll={onScroll} className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-3 py-3 space-y-2">
+            <div ref={listRef} onScroll={onScroll} onClick={onListClick} className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-3 py-3 space-y-2">
                 {!loaded && (
                     <div className="flex justify-center py-8 text-muted-foreground">
                         <Loader2 className="h-5 w-5 animate-spin" />
@@ -404,7 +477,12 @@ export default function MessagesClient({ meId, peerName }: { meId: string; peerN
             </div>
 
             {/* Composer */}
-            <div className="flex-shrink-0 border-t border-border bg-background px-3 pt-2 pb-2 space-y-2">
+            <div
+                className={cn(
+                    "flex-shrink-0 border-t border-border bg-background px-3 pt-2 space-y-2 md:pb-2",
+                    keyboardOpen ? "pb-2" : "pb-[max(0.5rem,env(safe-area-inset-bottom,0px))]"
+                )}
+            >
                 {replyTo && (
                     <div className="flex items-start gap-2 rounded-lg bg-muted px-3 py-1.5 text-xs">
                         <div className="flex-1 min-w-0">
@@ -456,6 +534,7 @@ export default function MessagesClient({ meId, peerName }: { meId: string; peerN
                         <Flame className="h-5 w-5" />
                     </button>
                     <textarea
+                        ref={textareaRef}
                         value={text}
                         onChange={e => setText(e.target.value)}
                         onKeyDown={e => {
@@ -464,16 +543,19 @@ export default function MessagesClient({ meId, peerName }: { meId: string; peerN
                                 void send()
                             }
                         }}
+                        onFocus={onTextareaFocus}
+                        enterKeyHint="send"
                         rows={1}
                         maxLength={MAX_CHARS}
                         placeholder={ephemeral ? "閱後即焚訊息" : "輸入訊息"}
-                        className="flex-1 min-h-[40px] max-h-32 resize-none rounded-xl border border-input bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        className="flex-1 min-h-[42px] resize-none rounded-xl border border-input bg-background px-3 py-2 text-base leading-6 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     />
                     <Button
                         type="button"
                         size="icon"
                         aria-label="傳送"
                         disabled={sending || (!text.trim() && !image)}
+                        onMouseDown={e => e.preventDefault()}
                         onClick={() => void send()}
                     >
                         {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <SendHorizontal className="h-4 w-4" />}

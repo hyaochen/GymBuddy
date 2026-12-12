@@ -16,6 +16,9 @@ const navItems = [
 export default function BottomNav() {
     const pathname = usePathname()
 
+    // Full-screen chat: the DM page covers the bottom nav so the keyboard sits right under the composer.
+    if (pathname.startsWith("/messages")) return null
+
     return (
         <nav className="fixed bottom-0 left-0 right-0 z-50 border-t border-border bg-card/95 backdrop-blur pb-[env(safe-area-inset-bottom,0px)] md:hidden" aria-label="主要導航">
             <div className="flex items-center justify-around h-16 max-w-md mx-auto px-2">
