@@ -30,6 +30,10 @@ const rowSelect = {
     createdAt: true,
     isReply: true,
     replyToId: true,
+    kind: true,
+    callType: true,
+    callDurationSec: true,
+    callResult: true,
     replyTo: { select: { id: true, senderId: true, body: true, imageMime: true } },
 } as const
 
@@ -159,6 +163,7 @@ export async function POST(req: NextRequest) {
         const quoted = await prisma.directMessage.findFirst({
             where: {
                 id: replyToId,
+                kind: 'text', // call records cannot be quoted
                 OR: [
                     { senderId: user.id, receiverId: peerId },
                     { senderId: peerId, receiverId: user.id },

@@ -599,6 +599,12 @@ model DirectMessage {
   ephemeral  Boolean  @default(false)
   readAt     DateTime?
   createdAt  DateTime @default(now())
+  // 'text' (default, covers images too) | 'call'. Call records are system rows
+  // written by the server when a call ends; they are burned with the chat.
+  kind            String  @default("text")
+  callType        String? // 'audio' | 'video'
+  callDurationSec Int?
+  callResult      String? // completed | missed | rejected | cancelled | busy
 
   sender   User @relation("DmSent", fields: [senderId], references: [id], onDelete: Cascade)
   receiver User @relation("DmReceived", fields: [receiverId], references: [id], onDelete: Cascade)

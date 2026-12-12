@@ -139,12 +139,14 @@ self.addEventListener('push', event => {
         }
 
         addLog('PUSH_NOTIFY_SENT', { title: payload.title, tag })
+        const isCall = tag === 'call'
         return self.registration.showNotification(payload.title ?? '通知', {
             body: payload.body ?? '',
             tag,
-            renotify: isRestNotification,
-            requireInteraction: isRestNotification,
+            renotify: isRestNotification || isCall,
+            requireInteraction: isRestNotification || isCall,
             icon: '/icon-192.png',
+            ...(isCall ? { vibrate: [400, 200, 400, 200, 400] } : {}),
         })
     })())
 })
@@ -216,6 +218,12 @@ self.addEventListener('notificationclick', event => {
                 if (socialClient) return socialClient.focus()
                 if (clients.length > 0) { clients[0].navigate('/social'); return clients[0].focus() }
                 return self.clients.openWindow('/social')
+            }
+            // Incoming call → bring the app forward; the in-app call screen shows if it is still ringing.
+            // An already open window is only focused (never navigated) so a workout in progress is not lost.
+            if (tag === 'call') {
+                if (clients.length > 0) return clients[0].focus()
+                return self.clients.openWindow('/messages')
             }
             // Direct messages → open the chat
             if (tag === 'dm') {

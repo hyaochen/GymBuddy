@@ -1,4 +1,5 @@
 import type { Prisma, PrismaClient } from '@prisma/client'
+import { isCallType, CALL_RESULTS, type CallResult, type CallType } from '@/lib/call-format'
 
 /** An ephemeral message disappears this long after the receiver read it. */
 export const EPHEMERAL_TTL_MS = 30_000
@@ -47,9 +48,18 @@ export interface DmReplyDto {
     mine: boolean
 }
 
+export interface DmCallDto {
+    type: CallType
+    result: CallResult
+    durationSec: number
+}
+
 export interface DmMessageDto {
     id: string
     mine: boolean
+    /** 'call' rows are system records: no quoting, no push, never unread */
+    kind: 'text' | 'call'
+    call: DmCallDto | null
     body: string
     hasImage: boolean
     ephemeral: boolean
@@ -69,6 +79,10 @@ export interface DmRow {
     createdAt: Date
     isReply: boolean
     replyToId: string | null
+    kind?: string
+    callType?: string | null
+    callDurationSec?: number | null
+    callResult?: string | null
     replyTo?: { id: string; senderId: string; body: string; imageMime: string | null } | null
 }
 
@@ -96,9 +110,15 @@ export function toMessageDto(row: DmRow, meId: string): DmMessageDto {
             replyTo = 'gone'
         }
     }
+    let call: DmCallDto | null = null
+    if (row.kind === 'call' && isCallType(row.callType) && (CALL_RESULTS as readonly string[]).includes(row.callResult ?? '')) {
+        call = { type: row.callType, result: row.callResult as CallResult, durationSec: row.callDurationSec ?? 0 }
+    }
     return {
         id: row.id,
         mine: row.senderId === meId,
+        kind: call ? 'call' : 'text',
+        call,
         body: row.body,
         hasImage: row.imageMime !== null,
         ephemeral: row.ephemeral,

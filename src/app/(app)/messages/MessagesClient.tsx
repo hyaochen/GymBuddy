@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react"
 import Link from "next/link"
-import { ArrowLeft, Bell, BellOff, Flame, ImagePlus, Loader2, Reply, SendHorizontal, Trash2, X } from "lucide-react"
+import { ArrowLeft, Bell, BellOff, Ellipsis, Flame, ImagePlus, Loader2, Phone, PhoneMissed, Reply, SendHorizontal, Trash2, Video, X } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
@@ -15,6 +15,8 @@ import {
     type DmMessageDto,
     type LiveState,
 } from "@/lib/dm-messages"
+import { useCall } from "@/components/call/CallProvider"
+import { formatCallRecord } from "@/lib/call-format"
 import { classifyGesture, hasReachedThreshold, swipeOffset, swipeProgress } from "@/lib/dm-swipe"
 
 interface SwipeState {
@@ -69,6 +71,9 @@ export default function MessagesClient({ meId, peerName }: { meId: string; peerN
     const [lightbox, setLightbox] = useState<string | null>(null)
     const [, setTick] = useState(0)
     const [dmNotify, setDmNotify] = useState<boolean | null>(null)
+    const [menuOpen, setMenuOpen] = useState(false)
+    const call = useCall()
+    const callBusy = !call || call.phase !== "idle"
 
     useEffect(() => {
         let cancelled = false
@@ -175,6 +180,13 @@ export default function MessagesClient({ meId, peerName }: { meId: string; peerN
             if (timer) clearTimeout(timer)
             document.removeEventListener("visibilitychange", onVisible)
         }
+    }, [poll])
+
+    // A call just ended: pick up its record without waiting for the next tick.
+    useEffect(() => {
+        const onRefresh = () => void poll()
+        window.addEventListener("gymbuddy:dm-refresh", onRefresh)
+        return () => window.removeEventListener("gymbuddy:dm-refresh", onRefresh)
     }, [poll])
 
     // 1s tick: drop expired ephemeral messages locally and refresh countdowns.
@@ -445,7 +457,7 @@ export default function MessagesClient({ meId, peerName }: { meId: string; peerN
         setTimeout(() => setHighlightId(h => (h === id ? null : h)), 1500)
     }
 
-    const lastMineId = [...messages].reverse().find(m => m.mine)?.id
+    const lastMineId = [...messages].reverse().find(m => m.mine && m.kind !== "call")?.id
 
     // Mobile: fixed full-screen over TopBar/BottomNav, sized by visualViewport (--dm-h / --dm-top set in an effect).
     // md and up: fills <main> exactly (viewport - TopBar 3.5625rem).
@@ -462,6 +474,27 @@ export default function MessagesClient({ meId, peerName }: { meId: string; peerN
                 <h1 className="flex-1 min-w-0 truncate font-semibold">{peerName}</h1>
                 <button
                     type="button"
+                    aria-label="語音通話"
+                    title="語音通話"
+                    disabled={callBusy}
+                    onClick={() => call?.startCall("audio")}
+                    className="p-2 rounded-lg text-foreground hover:bg-muted disabled:opacity-40"
+                >
+                    <Phone className="h-5 w-5" />
+                </button>
+                <button
+                    type="button"
+                    aria-label="視訊通話"
+                    title="視訊通話"
+                    disabled={callBusy}
+                    onClick={() => call?.startCall("video")}
+                    className="p-2 rounded-lg text-foreground hover:bg-muted disabled:opacity-40"
+                >
+                    <Video className="h-5 w-5" />
+                </button>
+                {/* sm and up: bell and burn stay inline. Phones: they fold into the overflow menu below. */}
+                <button
+                    type="button"
                     role="switch"
                     aria-checked={dmNotify ?? false}
                     aria-label="私訊通知"
@@ -469,7 +502,7 @@ export default function MessagesClient({ meId, peerName }: { meId: string; peerN
                     onClick={() => void toggleNotify()}
                     title={dmNotify ? "私訊通知：開" : "私訊通知：關"}
                     className={cn(
-                        "p-2 rounded-lg transition-colors disabled:opacity-40",
+                        "hidden sm:block p-2 rounded-lg transition-colors disabled:opacity-40",
                         dmNotify ? "text-primary hover:bg-muted" : "text-muted-foreground hover:bg-muted"
                     )}
                 >
@@ -478,11 +511,49 @@ export default function MessagesClient({ meId, peerName }: { meId: string; peerN
                 <button
                     type="button"
                     onClick={() => setBurnOpen(true)}
-                    className="flex items-center gap-1 px-3 py-2 rounded-lg text-sm text-destructive hover:bg-destructive/10"
+                    className="hidden sm:flex items-center gap-1 px-3 py-2 rounded-lg text-sm text-destructive hover:bg-destructive/10"
                 >
                     <Flame className="h-4 w-4" />
                     焚燒
                 </button>
+                <div className="relative sm:hidden">
+                    <button
+                        type="button"
+                        aria-label="更多"
+                        aria-haspopup="menu"
+                        aria-expanded={menuOpen}
+                        onClick={() => setMenuOpen(o => !o)}
+                        className="p-2 rounded-lg text-muted-foreground hover:bg-muted"
+                    >
+                        <Ellipsis className="h-5 w-5" />
+                    </button>
+                    {menuOpen && (
+                        <>
+                            <div className="fixed inset-0 z-[46]" onClick={() => setMenuOpen(false)} aria-hidden="true" />
+                            <div role="menu" className="absolute right-0 top-full z-[47] mt-1 w-44 overflow-hidden rounded-xl border border-border bg-card shadow-lg">
+                                <button
+                                    type="button"
+                                    role="menuitem"
+                                    disabled={dmNotify === null}
+                                    onClick={() => { setMenuOpen(false); void toggleNotify() }}
+                                    className="flex w-full items-center gap-2 px-3 py-3 text-sm hover:bg-muted disabled:opacity-40"
+                                >
+                                    {dmNotify === false ? <BellOff className="h-4 w-4" /> : <Bell className="h-4 w-4 text-primary" />}
+                                    {dmNotify === false ? "私訊通知：關" : "私訊通知：開"}
+                                </button>
+                                <button
+                                    type="button"
+                                    role="menuitem"
+                                    onClick={() => { setMenuOpen(false); setBurnOpen(true) }}
+                                    className="flex w-full items-center gap-2 px-3 py-3 text-sm text-destructive hover:bg-destructive/10"
+                                >
+                                    <Flame className="h-4 w-4" />
+                                    焚燒
+                                </button>
+                            </div>
+                        </>
+                    )}
+                </div>
             </div>
 
             {/* Messages */}
@@ -503,6 +574,25 @@ export default function MessagesClient({ meId, peerName }: { meId: string; peerN
                         m.ephemeral && m.readAt
                             ? Math.max(0, Math.ceil((new Date(m.readAt).getTime() + EPHEMERAL_TTL_MS - (Date.now() + clockOffset.current)) / 1000))
                             : null
+                    if (m.kind === "call" && m.call) {
+                        // System record: centred, never quotable (no swipe, no tap menu).
+                        const missed = m.call.result === "missed" || m.call.result === "busy"
+                        const Icon = missed ? PhoneMissed : m.call.type === "video" ? Video : Phone
+                        return (
+                            <div key={m.id} id={`dm-${m.id}`} data-testid="call-record" className="flex justify-center py-1">
+                                <span
+                                    className={cn(
+                                        "inline-flex items-center gap-1.5 rounded-full bg-muted px-3 py-1 text-xs",
+                                        missed ? "text-destructive" : "text-muted-foreground"
+                                    )}
+                                >
+                                    <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+                                    {formatCallRecord(m.call)}
+                                    <span className="opacity-70">{formatTime(m.createdAt)}</span>
+                                </span>
+                            </div>
+                        )
+                    }
                     return (
                         <div key={m.id} id={`dm-${m.id}`} className={cn("flex flex-col", m.mine ? "items-end" : "items-start")}>
                             <div
