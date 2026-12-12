@@ -7,6 +7,10 @@ import { DM_BODY_MAX_CHARS, DM_IMAGE_MAX_BYTES, validateDmImage } from '@/lib/dm
 import {
     DM_WINDOW,
     burnConversation,
+    getClearedAt,
+    visibleSince,
+    isClearedFor,
+    sweepCleared,
     sweepEphemeral,
     toLiveState,
     toMessageDto,
@@ -34,7 +38,7 @@ const rowSelect = {
     callType: true,
     callDurationSec: true,
     callResult: true,
-    replyTo: { select: { id: true, senderId: true, body: true, imageMime: true } },
+    replyTo: { select: { id: true, senderId: true, body: true, imageMime: true, createdAt: true } },
 } as const
 
 function json(data: unknown, status = 200) {
@@ -48,6 +52,9 @@ export async function GET(req: NextRequest) {
 
     const now = new Date()
     await sweepEphemeral(prisma, now)
+    await sweepCleared(prisma, user.id, peerId)
+    // My own clear point only; the peer's is never read into the response.
+    const clearedAt = await getClearedAt(prisma, user.id)
 
     // Only the open, visible page counts as "read".
     if (req.nextUrl.searchParams.get('visible') === '1') {
@@ -62,6 +69,7 @@ export async function GET(req: NextRequest) {
             { senderId: user.id, receiverId: peerId },
             { senderId: peerId, receiverId: user.id },
         ],
+        ...visibleSince(clearedAt),
     }
 
     const sinceRaw = req.nextUrl.searchParams.get('since')
@@ -70,7 +78,7 @@ export async function GET(req: NextRequest) {
     const [liveRows, incomingRows] = await Promise.all([
         prisma.directMessage.findMany({
             where: pair,
-            select: { id: true, readAt: true, isReply: true, replyToId: true },
+            select: { id: true, readAt: true, isReply: true, replyToId: true, replyTo: { select: { createdAt: true } } },
             orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
             take: DM_WINDOW,
         }),
@@ -91,8 +99,8 @@ export async function GET(req: NextRequest) {
 
     const incoming = (sinceMs === null ? [...incomingRows].reverse() : incomingRows) as DmRow[]
     return json({
-        messages: incoming.map(r => toMessageDto(r, user.id)),
-        live: liveRows.map(toLiveState),
+        messages: incoming.map(r => toMessageDto(r, user.id, clearedAt)),
+        live: liveRows.map(r => toLiveState(r, clearedAt)),
         now: now.getTime(),
     })
 }
@@ -160,10 +168,12 @@ export async function POST(req: NextRequest) {
     // the meantime the message is still sent and shows "message no longer exists".
     let validReplyId: string | null = null
     if (replyToId) {
+        const clearedAt = await getClearedAt(prisma, user.id)
         const quoted = await prisma.directMessage.findFirst({
             where: {
                 id: replyToId,
                 kind: 'text', // call records cannot be quoted
+                ...visibleSince(clearedAt), // cannot quote what I already cleared
                 OR: [
                     { senderId: user.id, receiverId: peerId },
                     { senderId: peerId, receiverId: user.id },
@@ -191,10 +201,10 @@ export async function POST(req: NextRequest) {
     // Push carries no message text, only who wrote. Fire and forget.
     void notifyDmRecipient(peerId, user.id, user.name)
 
-    return json({ message: toMessageDto(created as DmRow, user.id) }, 201)
+    return json({ message: toMessageDto(created as DmRow, user.id, await getClearedAt(prisma, user.id)) }, 201)
 }
 
-// Burn: hard-delete the whole conversation. No trace, no push, no log.
+// Burn: clear only the caller's own view (peer unaffected). No message, no push, no log.
 export async function DELETE() {
     const guard = await requireDmUser()
     if (guard instanceof NextResponse) return guard

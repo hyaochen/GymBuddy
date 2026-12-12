@@ -775,9 +775,9 @@ export default function MessagesClient({ meId, peerName }: { meId: string; peerN
             <Dialog open={burnOpen} onOpenChange={o => { if (!burning) setBurnOpen(o) }}>
                 <DialogContent>
                     <DialogHeader>
-                        <DialogTitle>焚燒所有訊息</DialogTitle>
+                        <DialogTitle>焚燒</DialogTitle>
                         <DialogDescription>
-                            你和 {peerName} 之間的全部訊息與圖片會立即永久刪除，雙方都無法復原，也不會留下任何紀錄。
+                            焚燒後，你這邊的對話會全部清除，像沒聊過一樣。對方那邊仍會保留，也不會收到通知。
                         </DialogDescription>
                     </DialogHeader>
                     <div className="flex justify-end gap-2">
@@ -786,7 +786,7 @@ export default function MessagesClient({ meId, peerName }: { meId: string; peerN
                         </Button>
                         <Button type="button" variant="destructive" disabled={burning} onClick={() => void burn()}>
                             {burning ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
-                            確定焚燒
+                            焚燒
                         </Button>
                     </div>
                 </DialogContent>

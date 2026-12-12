@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
     canNotify: vi.fn(),
     prisma: {
         directMessage: { create: vi.fn(), deleteMany: vi.fn(), findFirst: vi.fn(), findMany: vi.fn(), updateMany: vi.fn() },
+        dmClear: { findUnique: vi.fn(), upsert: vi.fn() },
         user: { findUnique: vi.fn() },
         userProfile: { findUnique: vi.fn() },
         $transaction: vi.fn(),
@@ -534,12 +535,14 @@ describe('call records and the chat', () => {
         expect(toMessageDto({ ...base, kind: 'call', callType: 'zzz', callResult: 'completed' }, A).kind).toBe('text')
     })
 
-    it('burning deletes every row between the two people, call records included', async () => {
+    it('burning hard-deletes by min clear point with no kind filter, so call records go too', async () => {
         const deleteMany = vi.fn().mockResolvedValue({ count: 3 })
-        const prisma = { $transaction: async (fn: (tx: unknown) => unknown) => fn({ directMessage: { deleteMany } }) }
-        await burnConversation(prisma as never, A, B)
+        const t1 = new Date('2026-12-12T10:00:00Z'), t2 = new Date('2026-12-12T11:00:00Z')
+        const findUnique = vi.fn(async ({ where }: { where: { userId: string } }) => ({ clearedAt: where.userId === A ? t2 : t1 }))
+        const prisma = { $transaction: async (fn: (tx: unknown) => unknown) => fn({ dmClear: { upsert: vi.fn(), findUnique }, directMessage: { deleteMany } }) }
+        await burnConversation(prisma as never, A, B, t2)
         const where = deleteMany.mock.calls[0][0].where
-        expect(where).toEqual({ OR: [{ senderId: A, receiverId: B }, { senderId: B, receiverId: A }] })
+        expect(where).toEqual({ createdAt: { lte: t1 }, OR: [{ senderId: A, receiverId: B }, { senderId: B, receiverId: A }] })
         expect(JSON.stringify(where)).not.toContain('kind')
     })
 

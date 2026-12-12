@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import prisma from '@/lib/prisma'
 import { dmNotFound, requireDmUser } from '@/lib/dm-access'
-import { sweepEphemeral } from '@/lib/dm-messages'
+import { getClearedAt, sweepCleared, sweepEphemeral, visibleSince } from '@/lib/dm-messages'
 
 export const dynamic = 'force-dynamic'
 
@@ -11,12 +11,15 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ id:
     const { user, peerId } = guard
 
     await sweepEphemeral(prisma)
+    await sweepCleared(prisma, user.id, peerId)
+    const clearedAt = await getClearedAt(prisma, user.id)
 
     const { id } = await params
     const msg = await prisma.directMessage.findFirst({
         where: {
             id,
             imageMime: { not: null },
+            ...visibleSince(clearedAt), // cleared by me -> 404
             OR: [
                 { senderId: user.id, receiverId: peerId },
                 { senderId: peerId, receiverId: user.id },

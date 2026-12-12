@@ -31,13 +31,54 @@ export async function sweepEphemeral(db: Db, now: Date = new Date()): Promise<nu
     return res.count
 }
 
-/** Burn: hard-delete everything between the two people. Leaves nothing behind. */
-export async function burnConversation(prisma: PrismaClient, a: string, b: string): Promise<number> {
+type ClearDb = Pick<PrismaClient, 'directMessage' | 'dmClear'> | Prisma.TransactionClient
+
+/** The caller's own clear point, or null when they never burned. */
+export async function getClearedAt(db: Pick<PrismaClient, 'dmClear'> | Prisma.TransactionClient, userId: string): Promise<Date | null> {
+    const row = await db.dmClear.findUnique({ where: { userId }, select: { clearedAt: true } })
+    return row?.clearedAt ?? null
+}
+
+/** Pure rule: is a message hidden from someone whose clear point is `clearedAt`? */
+export function isClearedFor(createdAt: Date | string | number, clearedAt: Date | null): boolean {
+    return clearedAt !== null && new Date(createdAt).getTime() <= clearedAt.getTime()
+}
+
+/** Prisma filter for "what this user may still see". */
+export function visibleSince(clearedAt: Date | null): { createdAt?: { gt: Date } } {
+    return clearedAt ? { createdAt: { gt: clearedAt } } : {}
+}
+
+/**
+ * Hard-delete everything both people have cleared: rows with
+ * createdAt <= min(clearedAt of a, clearedAt of b). If either never burned there
+ * is no minimum and nothing is deleted. Takes images and call records with it.
+ */
+export async function sweepCleared(db: ClearDb, a: string, b: string): Promise<number> {
+    const [ca, cb] = await Promise.all([getClearedAt(db, a), getClearedAt(db, b)])
+    if (!ca || !cb) return 0
+    const min = ca.getTime() <= cb.getTime() ? ca : cb
+    const res = await db.directMessage.deleteMany({
+        where: {
+            createdAt: { lte: min },
+            OR: [{ senderId: a, receiverId: b }, { senderId: b, receiverId: a }],
+        },
+    })
+    return res.count
+}
+
+/**
+ * Burn: clear only the caller's own view. Nothing the peer can see changes.
+ * Rows both people have cleared are then hard-deleted.
+ */
+export async function burnConversation(prisma: PrismaClient, me: string, peer: string, now: Date = new Date()): Promise<number> {
     return prisma.$transaction(async tx => {
-        const res = await tx.directMessage.deleteMany({
-            where: { OR: [{ senderId: a, receiverId: b }, { senderId: b, receiverId: a }] },
+        await tx.dmClear.upsert({
+            where: { userId: me },
+            create: { userId: me, clearedAt: now },
+            update: { clearedAt: now },
         })
-        return res.count
+        return sweepCleared(tx, me, peer)
     })
 }
 
@@ -83,23 +124,33 @@ export interface DmRow {
     callType?: string | null
     callDurationSec?: number | null
     callResult?: string | null
-    replyTo?: { id: string; senderId: string; body: string; imageMime: string | null } | null
+    replyTo?: { id: string; senderId: string; body: string; imageMime: string | null; createdAt?: Date } | null
 }
 
 const SNIPPET_LEN = 80
 
-export function toLiveState(row: Pick<DmRow, 'id' | 'readAt' | 'isReply' | 'replyToId'>): LiveState {
+type LiveRow = Pick<DmRow, 'id' | 'readAt' | 'isReply' | 'replyToId'> & { replyTo?: { createdAt?: Date } | null }
+
+/** The quote is gone when deleted, or when it falls before the viewer's own clear point. */
+function isReplyGone(row: LiveRow, clearedAt: Date | null): boolean {
+    if (!row.isReply) return false
+    if (!row.replyToId) return true
+    const quotedAt = row.replyTo?.createdAt
+    return quotedAt !== undefined && isClearedFor(quotedAt, clearedAt)
+}
+
+export function toLiveState(row: LiveRow, clearedAt: Date | null = null): LiveState {
     return {
         id: row.id,
         readAt: row.readAt ? row.readAt.toISOString() : null,
-        replyGone: row.isReply && !row.replyToId,
+        replyGone: isReplyGone(row, clearedAt),
     }
 }
 
-export function toMessageDto(row: DmRow, meId: string): DmMessageDto {
+export function toMessageDto(row: DmRow, meId: string, clearedAt: Date | null = null): DmMessageDto {
     let replyTo: DmMessageDto['replyTo'] = null
     if (row.isReply) {
-        if (row.replyToId && row.replyTo) {
+        if (row.replyToId && row.replyTo && !isReplyGone(row, clearedAt)) {
             replyTo = {
                 id: row.replyTo.id,
                 body: row.replyTo.body.slice(0, SNIPPET_LEN),

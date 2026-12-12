@@ -92,6 +92,7 @@ model User {
   pushJobs               PushJob[]
   dmSent                 DirectMessage[]    @relation("DmSent")
   dmReceived             DirectMessage[]    @relation("DmReceived")
+  dmClear                DmClear?
 
   @@index([email])
   @@map("users")
@@ -615,4 +616,15 @@ model DirectMessage {
   @@index([receiverId, senderId, createdAt])
   @@index([ephemeral, readAt])
   @@map("direct_messages")
+}
+
+// Per-user "burn": each person has one clear point for the (only) conversation.
+// Messages with createdAt <= clearedAt are invisible to that user only. Rows
+// older than min(both clear points) are hard-deleted. Never exposed to the peer.
+model DmClear {
+  userId    String   @id
+  clearedAt DateTime
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("dm_clears")
 }

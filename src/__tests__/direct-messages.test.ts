@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
             findFirst: vi.fn(),
             create: vi.fn(),
         },
+        dmClear: { findUnique: vi.fn(), upsert: vi.fn() },
         userProfile: { findUnique: vi.fn() },
         $transaction: vi.fn(),
     },
@@ -144,16 +145,23 @@ describe('閱後即焚 sweep 規則', () => {
     })
 })
 
-describe('焚燒', () => {
-    it('在單一 transaction 內刪除兩人之間雙向所有訊息', async () => {
-        const deleteMany = vi.fn().mockResolvedValue({ count: 5 })
-        const tx = vi.fn(async (fn: (t: unknown) => unknown) => fn({ directMessage: { deleteMany } }))
-        const count = await burnConversation({ $transaction: tx } as never, ALICE, BOB)
-        expect(count).toBe(5)
+describe('焚燒（單邊）', () => {
+    it('只寫自己的 clearedAt（upsert），對方沒清過就不硬刪', async () => {
+        const now = new Date('2026-12-12T12:00:00Z')
+        const upsert = vi.fn().mockResolvedValue({})
+        const findUnique = vi.fn(async ({ where }: { where: { userId: string } }) =>
+            where.userId === ALICE ? { clearedAt: now } : null)
+        const deleteMany = vi.fn()
+        const tx = vi.fn(async (fn: (t: unknown) => unknown) => fn({ dmClear: { upsert, findUnique }, directMessage: { deleteMany } }))
+        const count = await burnConversation({ $transaction: tx } as never, ALICE, BOB, now)
+        expect(count).toBe(0)
         expect(tx).toHaveBeenCalledTimes(1)
-        expect(deleteMany).toHaveBeenCalledWith({
-            where: { OR: [{ senderId: ALICE, receiverId: BOB }, { senderId: BOB, receiverId: ALICE }] },
+        expect(upsert).toHaveBeenCalledWith({
+            where: { userId: ALICE },
+            create: { userId: ALICE, clearedAt: now },
+            update: { clearedAt: now },
         })
+        expect(deleteMany).not.toHaveBeenCalled()
     })
 })
 
@@ -286,16 +294,17 @@ describe('私訊 API：非成員一律 404', () => {
         expect(res.status).toBe(400)
     })
 
-    it('成員 DELETE → 焚燒交易', async () => {
+    it('成員 DELETE → 焚燒交易只寫自己的清除點，回應不含對方資訊', async () => {
         mocks.getCurrentUser.mockResolvedValue({ id: BOB, email: 'b@example.test', name: '乙' })
         mocks.prisma.$transaction.mockImplementation(async (fn: (t: unknown) => unknown) =>
-            fn({ directMessage: { deleteMany: mocks.prisma.directMessage.deleteMany } }))
-        mocks.prisma.directMessage.deleteMany.mockResolvedValue({ count: 3 })
+            fn({ dmClear: mocks.prisma.dmClear, directMessage: { deleteMany: mocks.prisma.directMessage.deleteMany } }))
+        mocks.prisma.dmClear.upsert.mockResolvedValue({})
+        mocks.prisma.dmClear.findUnique.mockResolvedValue(null)
         const res = await messagesRoute.DELETE()
         expect(res.status).toBe(200)
-        expect(mocks.prisma.directMessage.deleteMany).toHaveBeenCalledWith({
-            where: { OR: [{ senderId: BOB, receiverId: ALICE }, { senderId: ALICE, receiverId: BOB }] },
-        })
+        expect(await res.json()).toEqual({ ok: true })
+        expect(mocks.prisma.dmClear.upsert.mock.calls[0][0].where).toEqual({ userId: BOB })
+        expect(mocks.prisma.directMessage.deleteMany).not.toHaveBeenCalled()
     })
 })
 
