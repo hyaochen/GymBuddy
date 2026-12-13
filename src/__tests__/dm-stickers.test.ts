@@ -532,10 +532,10 @@ describe('小工具', () => {
     })
 
     it('推播：貼圖寫「傳送了貼圖」；偽裝收件人只收中性文字', async () => {
-        await notifyDmRecipient(PEER, OWNER, '甲', 'sticker')
-        expect(h.sendPushToMany).toHaveBeenLastCalledWith([PEER], '新訊息', '小明 傳送了貼圖', 'dm')
+        await notifyDmRecipient(PEER, 'sticker')
+        expect(h.sendPushToMany).toHaveBeenLastCalledWith([PEER], '新訊息', '測試 傳送了貼圖', 'dm')
         h.state.disguised = true
-        await notifyDmRecipient(PEER, OWNER, '甲', 'sticker')
+        await notifyDmRecipient(PEER, 'sticker')
         const last = h.sendPushToMany.mock.calls.at(-1)!
         expect(last[2]).toBe(NEUTRAL_PUSH_BODY)
         expect(last.join(' ')).not.toContain('貼圖')

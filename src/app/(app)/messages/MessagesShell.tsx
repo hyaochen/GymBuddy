@@ -1,6 +1,7 @@
 "use client"
 
 import { useCallback, useEffect, useRef, useState } from "react"
+import { useRouter } from "next/navigation"
 import { useCall } from "@/components/call/CallProvider"
 import {
     DM_BLUR_HOLD_MS,
@@ -96,7 +97,7 @@ const ACTIVITY_EVENTS = ["pointerdown", "pointermove", "keydown", "wheel", "touc
  */
 export default function MessagesShell({
     meId,
-    peerName,
+    peerName: initialPeerName,
     disguiseEnabled,
     initiallyLocked,
     isStickerAdmin,
@@ -115,6 +116,9 @@ export default function MessagesShell({
     const [enabled, setEnabled] = useState(disguiseEnabled)
     const [locked, setLocked] = useState(disguiseEnabled && initiallyLocked)
     const [settingsOpen, setSettingsOpen] = useState(false)
+    // What this person sees for the other side; changed in the settings dialog, never a real name.
+    const [peerName, setPeerName] = useState(initialPeerName)
+    const router = useRouter()
     const call = useCall()
     const isDesktop = useIsDesktop()
     // Desktop with disguise on: the real conversation is a spreadsheet too.
@@ -291,6 +295,12 @@ export default function MessagesShell({
                 open={settingsOpen}
                 onOpenChange={setSettingsOpen}
                 enabled={enabled}
+                peerAlias={peerName}
+                onAliasSaved={alias => {
+                    setPeerName(alias)
+                    // The call layer gets the name from the layout, so refresh it too.
+                    router.refresh()
+                }}
                 onSaved={() => {
                     // The server has already locked every device; follow it.
                     setEnabled(true)

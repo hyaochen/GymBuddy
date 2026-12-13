@@ -7,6 +7,7 @@ import { Input } from "@/components/ui/input"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 
 const CODE_MAX = 32
+const ALIAS_MAX = 12
 
 /**
  * Set, change or turn off disguise mode. Only reachable while unlocked (or before it was ever set up), so no
@@ -18,6 +19,8 @@ export default function DisguiseSettingsDialog({
     enabled,
     onSaved,
     onRemoved,
+    peerAlias,
+    onAliasSaved,
     sheet = false,
 }: {
     open: boolean
@@ -25,15 +28,53 @@ export default function DisguiseSettingsDialog({
     enabled: boolean
     onSaved: () => void
     onRemoved: () => void
+    /** The name shown for the other person (never their real name) and the callback after it was changed. */
+    peerAlias: string
+    onAliasSaved: (alias: string) => void
     /** Spreadsheet look (plain slate modal) for the desktop sheet view, where the app's own dialog would sit underneath. */
     sheet?: boolean
 }) {
     const [code, setCode] = useState("")
     const [busy, setBusy] = useState(false)
     const [error, setError] = useState<string | null>(null)
+    const [alias, setAlias] = useState(peerAlias)
+    const [aliasMsg, setAliasMsg] = useState<string | null>(null)
+
+    useEffect(() => {
+        if (open) setAlias(peerAlias)
+        // only when the dialog opens
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [open])
+
+    async function saveAlias() {
+        const v = alias.trim()
+        if (Array.from(v).length > ALIAS_MAX) return setAliasMsg(`代稱最多 ${ALIAS_MAX} 個字`)
+        setBusy(true)
+        setAliasMsg(null)
+        try {
+            const res = await fetch("/api/messages/settings", {
+                method: "PUT",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ peerAlias: v }),
+            })
+            if (res.ok) {
+                const data = (await res.json().catch(() => ({}))) as { peerAlias?: string }
+                const saved = data.peerAlias || "測試"
+                setAlias(saved)
+                setAliasMsg("已儲存")
+                onAliasSaved(saved)
+            } else if (res.status === 404) setAliasMsg("目前無法變更，請重新解鎖")
+            else setAliasMsg("儲存失敗，請檢查輸入內容")
+        } catch {
+            setAliasMsg("網路異常，請再試一次")
+        } finally {
+            setBusy(false)
+        }
+    }
 
     useEffect(() => {
         if (!open) {
+            setAliasMsg(null)
             setCode("")
             setError(null)
             setBusy(false)
@@ -101,6 +142,26 @@ export default function DisguiseSettingsDialog({
                 >
                     <p className="text-base font-medium">偽裝設定</p>
                     <p className="mt-1 text-xs text-slate-500">{description}</p>
+                    <div className="mt-3 grid gap-1">
+                        <label htmlFor="peer-alias-sheet">對方代稱（1 到 {ALIAS_MAX} 字，留空＝預設）</label>
+                        <div className="flex gap-2">
+                            <input
+                                id="peer-alias-sheet"
+                                type="text"
+                                autoComplete="off"
+                                spellCheck={false}
+                                value={alias}
+                                onChange={e => setAlias(e.target.value)}
+                                maxLength={ALIAS_MAX}
+                                data-testid="peer-alias-input"
+                                className="min-w-0 flex-1 rounded border border-slate-300 px-2 py-1.5 text-slate-900 focus:border-indigo-500 focus:outline-none"
+                            />
+                            <button type="button" disabled={busy} onClick={() => void saveAlias()} data-testid="peer-alias-save" className="rounded border border-slate-300 px-3 py-1.5 text-slate-700 hover:bg-slate-100 disabled:opacity-50">
+                                儲存代稱
+                            </button>
+                        </div>
+                        {aliasMsg && <p role="status" className="text-xs text-slate-500">{aliasMsg}</p>}
+                    </div>
                     <label className="mt-3 grid gap-1">
                         暗號（1 到 {CODE_MAX} 字）
                         <input
@@ -150,6 +211,26 @@ export default function DisguiseSettingsDialog({
                         save()
                     }}
                 >
+                    <div className="grid gap-1 text-sm">
+                        <label htmlFor="peer-alias">對方代稱（1 到 {ALIAS_MAX} 字，留空＝預設）</label>
+                        <div className="flex gap-2">
+                            <Input
+                                id="peer-alias"
+                                type="text"
+                                autoComplete="off"
+                                spellCheck={false}
+                                value={alias}
+                                onChange={e => setAlias(e.target.value)}
+                                maxLength={ALIAS_MAX}
+                                className="text-base"
+                                data-testid="peer-alias-input"
+                            />
+                            <Button type="button" variant="outline" disabled={busy} onClick={() => void saveAlias()} data-testid="peer-alias-save">
+                                儲存代稱
+                            </Button>
+                        </div>
+                        {aliasMsg && <p role="status" className="text-xs text-muted-foreground">{aliasMsg}</p>}
+                    </div>
                     <label className="grid gap-1 text-sm">
                         暗號（1 到 {CODE_MAX} 字）
                         <Input

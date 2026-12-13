@@ -1,5 +1,5 @@
 import { notFound } from "next/navigation"
-import prisma from "@/lib/prisma"
+import { getPeerAlias } from "@/lib/dm-alias"
 import { requireAuth } from "@/lib/auth"
 import { getDmPeerId, resolveDmLock } from "@/lib/dm-access"
 import { isStickerAdmin } from "@/lib/sticker-access"
@@ -16,11 +16,8 @@ export default async function MessagesEntry({ initialView }: { initialView: "cha
     const admin = isStickerAdmin(user.id)
     if (initialView === "stickers" && !admin) notFound()
 
-    const peer = await prisma.user.findUnique({
-        where: { id: peerId },
-        select: { name: true, profile: { select: { displayName: true } } },
-    })
-    if (!peer) notFound()
+    // Only the alias is ever read: the other person's real name and avatar never go into this page.
+    const peerAlias = await getPeerAlias(user.id)
 
     // Disguise on and no live unlock token: the page is only the shell, no message data is rendered
     // into the HTML or the RSC payload (messages are fetched by the client after unlocking).
@@ -30,7 +27,7 @@ export default async function MessagesEntry({ initialView }: { initialView: "cha
     return (
         <MessagesShell
             meId={user.id}
-            peerName={peer.profile?.displayName?.trim() || peer.name}
+            peerName={peerAlias}
             disguiseEnabled={disguised}
             initiallyLocked={locked}
             isStickerAdmin={admin}

@@ -20,6 +20,14 @@ export function parseRef(ref: string): { col: number; row: number } | null {
     return row < SHEET_ROWS ? { col, row } : null
 }
 
+/** Right-aligned like a spreadsheet does: plain or comma-grouped numbers, percentages and yyyy/mm/dd dates. */
+export function isNumericLike(shown: string): boolean {
+    const t = shown.trim()
+    if (t === '') return false
+    if (/^\d{4}\/\d{1,2}\/\d{1,2}$/.test(t)) return true
+    return Number.isFinite(Number(t.replace(/,/g, '').replace(/%$/, '')))
+}
+
 const MAX_DEPTH = 6
 
 /** Display value of a cell: numbers stay numbers, =SUM(A1:B2) and =A1+B1 style formulas are evaluated, the rest is shown as typed. */

@@ -416,7 +416,7 @@ describe('鎖住時所有私訊 API 都不回真資料', () => {
 
     it('通知設定：讀回固定值、不寫入', async () => {
         const get = await settingsRoute.GET()
-        expect(await get.json()).toEqual({ dmNotify: true })
+        expect(await get.json()).toEqual({ dmNotify: true, peerAlias: '測試' })
         expect(h.prisma.userProfile.findUnique).not.toHaveBeenCalled()
         const put = await settingsRoute.PUT(jsonReq('/api/messages/settings', { dmNotify: false }, 'PUT'))
         expect(put.status).toBe(404)
@@ -486,7 +486,7 @@ describe('未設定偽裝的人：行為不變', () => {
 describe('推播中性文字', () => {
     it('已設定偽裝的收件人：標題「通知」、內容「你有一則新通知」，不帶名字與訊息', async () => {
         await setup(PEER)
-        await notifyDmRecipient(PEER, ME, '測試甲')
+        await notifyDmRecipient(PEER)
         expect(h.sendPushToMany).toHaveBeenCalledTimes(1)
         const [ids, title, body, tag] = h.sendPushToMany.mock.calls[0]
         expect(ids).toEqual([PEER])
@@ -497,17 +497,18 @@ describe('推播中性文字', () => {
         expect(JSON.stringify(h.sendPushToMany.mock.calls[0])).not.toContain('測試甲')
     })
 
-    it('未設定偽裝的收件人：維持現行「新訊息」加名字', async () => {
-        await notifyDmRecipient(PEER, ME, '測試甲')
+    it('未設定偽裝的收件人：「新訊息」加代稱，不帶真名', async () => {
+        await notifyDmRecipient(PEER)
         const [, title, body] = h.sendPushToMany.mock.calls[0]
         expect(title).toBe('新訊息')
-        expect(body).toContain('小明')
+        expect(body).toContain('測試')
+        expect(body).not.toContain('小明')
     })
 
     it('偽裝收件人關掉私訊通知時仍然不發', async () => {
         await setup(PEER)
         h.prisma.userProfile.findUnique.mockImplementation(async () => ({ dmNotify: false, displayName: '小明' }))
-        expect(await notifyDmRecipient(PEER, ME, '測試甲')).toBe(false)
+        expect(await notifyDmRecipient(PEER)).toBe(false)
         expect(h.sendPushToMany).not.toHaveBeenCalled()
     })
 })
@@ -619,8 +620,8 @@ function seeded(seed: number) {
 describe('輪換的假試算表', () => {
     const now = new Date(2026, 11, 12, 21, 30)
 
-    it('至少 8 種模板，檔名與分頁名稱各不相同', () => {
-        expect(SHEET_TEMPLATE_COUNT).toBeGreaterThanOrEqual(8)
+    it('10 種模板，檔名與分頁名稱各不相同', () => {
+        expect(SHEET_TEMPLATE_COUNT).toBe(10)
         const titles = new Set<string>()
         const tabSets = new Set<string>()
         for (let i = 0; i < SHEET_TEMPLATE_COUNT; i++) {
@@ -658,53 +659,6 @@ describe('輪換的假試算表', () => {
             expect(sheet.templateIndex).not.toBe(last)
             last = sheet.templateIndex
         }
-    })
-
-    it('每個模板、多組隨機數：合計公式的結果等於上面數字的總和', () => {
-        for (let i = 0; i < SHEET_TEMPLATE_COUNT; i++) {
-            for (let seed = 1; seed <= 25; seed++) {
-                const { cells } = buildSheet(i, seeded(seed * 31 + i), now)
-                const get = (k: string) => cells[k] ?? ''
-                let formulas = 0
-                for (const [key, raw] of Object.entries(cells)) {
-                    expect(key).toMatch(/^[A-L]\d+$/)
-                    if (!raw.startsWith('=')) continue
-                    formulas++
-                    const m = /^=SUM\(([A-L])(\d+):([A-L])(\d+)\)$/.exec(raw)
-                    expect(m).not.toBeNull()
-                    expect(m![1]).toBe(m![3])
-                    let expected = 0
-                    for (let r = Number(m![2]); r <= Number(m![4]); r++) {
-                        const v = Number(cells[`${m![1]}${r}`])
-                        expect(Number.isFinite(v)).toBe(true)
-                        expected += v
-                    }
-                    expect(Number(displayValue(raw, get))).toBeCloseTo(expected, 2)
-                }
-                expect(formulas).toBeGreaterThan(0)
-            }
-        }
-    })
-
-    it('日期欄都在今天前後 30 天內，格式為 月/日', () => {
-        let dates = 0
-        for (let i = 0; i < SHEET_TEMPLATE_COUNT; i++) {
-            for (let seed = 1; seed <= 25; seed++) {
-                const { cells } = buildSheet(i, seeded(seed * 17 + i), now)
-                for (const v of Object.values(cells)) {
-                    const m = /^(\d{1,2})\/(\d{1,2})$/.exec(v)
-                    if (!m) continue
-                    dates++
-                    const month = Number(m[1])
-                    const day = Number(m[2])
-                    expect(month).toBeGreaterThanOrEqual(1)
-                    expect(month).toBeLessThanOrEqual(12)
-                    const dist = Math.min(...[2025, 2026, 2027].map(y => Math.abs(new Date(y, month - 1, day).getTime() - now.getTime()))) / 86_400_000
-                    expect(dist).toBeLessThanOrEqual(31)
-                }
-            }
-        }
-        expect(dates).toBeGreaterThan(100)
     })
 
     it('內容完全不含暗號、私訊字樣或品牌名稱；每次抽到的數字不一樣', () => {

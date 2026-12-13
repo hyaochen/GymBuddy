@@ -1,8 +1,8 @@
 "use client"
 
 import { useCallback, useEffect, useRef, useState } from "react"
-import { SHEET_COLS, SHEET_ROWS, cellKey, colLabel, displayValue } from "@/lib/disguise-sheet"
-import { nextSheet, type SheetData } from "@/lib/sheet-templates"
+import { SHEET_COLS, SHEET_ROWS, cellKey, colLabel, displayValue, isNumericLike } from "@/lib/disguise-sheet"
+import { formatNumberText, nextSheet, type SheetData } from "@/lib/sheet-templates"
 import { ColResizeHandle } from "./sheet-resize"
 import { MENU_LABELS, MenuBar, SheetLogo, SheetTabs, SheetToolbar } from "./sheet-chrome"
 
@@ -44,7 +44,7 @@ function SheetBody({ data, onSubmitText }: { data: SheetData; onSubmitText: (tex
     const [sel, setSel] = useState<Sel>({ col: 0, row: 0 })
     const [draft, setDraft] = useState<string | null>(null)
     const [title, setTitle] = useState(data.title)
-    const [colW, setColW] = useState<number[]>(() => Array.from({ length: SHEET_COLS }, () => COL_W))
+    const [colW, setColW] = useState<number[]>(() => Array.from({ length: SHEET_COLS }, (_, i) => data.colWidths[i] ?? COL_W))
     const cellInput = useRef<HTMLInputElement>(null)
     const cellsRef = useRef(cells)
     useEffect(() => {
@@ -223,6 +223,9 @@ function SheetBody({ data, onSubmitText }: { data: SheetData; onSubmitText: (tex
                             draft={draft}
                             cells={cells}
                             get={get}
+                            colW={colW}
+                            freezeRows={data.freezeRows}
+                            colFormats={data.colFormats}
                             cellInput={cellInput}
                             onSelect={selectCell}
                             onDraft={setDraft}
@@ -243,6 +246,9 @@ function RowCells({
     draft,
     cells,
     get,
+    colW,
+    freezeRows,
+    colFormats,
     cellInput,
     onSelect,
     onDraft,
@@ -253,32 +259,56 @@ function RowCells({
     draft: string | null
     cells: Record<string, string>
     get: (key: string) => string
+    colW: number[]
+    freezeRows: number
+    colFormats: SheetData["colFormats"]
     cellInput: React.RefObject<HTMLInputElement | null>
     onSelect: (col: number, row: number) => void
     onDraft: (v: string) => void
     onKeyDown: (e: React.KeyboardEvent<HTMLInputElement>) => void
 }) {
+    // Frozen rows stay under the column header while the rest scrolls (like View > Freeze in a spreadsheet).
+    const frozen = row < freezeRows
+    const stickyTop = frozen ? ROW_H * (row + 1) : undefined
+    // Text wider than its column runs on across the empty cells to its right, like a spreadsheet does:
+    // those cells are merged into one grid item (never while the selection sits inside the run).
+    const cols: { c: number; span: number }[] = []
+    for (let c = 0; c < SHEET_COLS; c++) {
+        const raw = cells[cellKey(c, row)] ?? ""
+        let span = 1
+        if (raw !== "" && !raw.trim().startsWith("=") && !isNumericLike(raw)) {
+            const need = Array.from(raw).reduce((w, ch) => w + (ch.charCodeAt(0) > 255 ? 13 : 7), 10)
+            let have = colW[c]
+            while (c + span < SHEET_COLS && have < need && (cells[cellKey(c + span, row)] ?? "") === "" && !(sel.row === row && sel.col === c + span)) {
+                have += colW[c + span]
+                span++
+            }
+        }
+        cols.push({ c, span })
+        c += span - 1
+    }
     return (
         <>
             <div
-                className={`sticky left-0 z-10 flex items-center justify-center border-b border-r border-slate-300 text-slate-600 ${row === sel.row ? "bg-indigo-100 text-indigo-800" : "bg-slate-100"}`}
-                style={{ height: ROW_H }}
+                className={`sticky left-0 ${frozen ? "z-[12]" : "z-10"} flex items-center justify-center border-b border-r border-slate-300 text-slate-600 ${row === sel.row ? "bg-indigo-100 text-indigo-800" : "bg-slate-100"}`}
+                style={{ height: ROW_H, top: stickyTop }}
             >
                 {row + 1}
             </div>
-            {Array.from({ length: SHEET_COLS }).map((_, c) => {
+            {cols.map(({ c, span }) => {
                 const key = cellKey(c, row)
                 const selected = c === sel.col && row === sel.row
                 const raw = cells[key] ?? ""
-                const shown = displayValue(raw, get)
-                const numeric = shown.trim() !== "" && Number.isFinite(Number(shown.replace(/,/g, "")))
+                const evaluated = displayValue(raw, get)
+                const shown = raw.trim().startsWith("=") ? formatNumberText(evaluated, colFormats[c]) : evaluated
+                const numeric = isNumericLike(shown)
                 return (
                     <div
                         key={key}
                         data-cell={key}
                         onMouseDown={() => onSelect(c, row)}
-                        className={`relative overflow-hidden whitespace-nowrap border-b border-r border-slate-200 px-1 leading-6 ${numeric ? "text-right" : "text-left"} ${selected ? "z-[5] outline outline-2 -outline-offset-1 outline-indigo-600" : ""}`}
-                        style={{ height: ROW_H }}
+                        className={`relative overflow-hidden whitespace-nowrap border-b border-r border-slate-200 px-1 leading-6 ${numeric ? "text-right" : "text-left"} ${selected ? "z-[5] outline outline-2 -outline-offset-1 outline-indigo-600" : ""} ${frozen ? "sticky z-[6] bg-white" : ""}`}
+                        style={{ height: ROW_H, top: stickyTop, gridColumn: span > 1 ? `span ${span}` : undefined }}
                     >
                         {selected ? (
                             <input

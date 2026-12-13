@@ -6,6 +6,7 @@ import AIFloatingButton from "@/components/layout/AIFloatingButton"
 import DesktopSidebar from "@/components/layout/DesktopSidebar"
 import PushSubscriber from "@/components/layout/PushSubscriber"
 import { canUseDm, getDmPeerId } from "@/lib/dm-access"
+import { getPeerAlias } from "@/lib/dm-alias"
 import CallProvider from "@/components/call/CallProvider"
 
 export const dynamic = "force-dynamic"
@@ -24,13 +25,7 @@ export default async function AppLayout({
     // Calls are only for the two whitelisted people; the list itself never reaches the client.
     const dmPeerId = getDmPeerId(user.id)
     let callPeerName: string | null = null
-    if (dmPeerId) {
-        const peer = await prisma.user.findUnique({
-            where: { id: dmPeerId },
-            select: { name: true, profile: { select: { displayName: true } } },
-        })
-        if (peer) callPeerName = peer.profile?.displayName?.trim() || peer.name
-    }
+    if (dmPeerId) callPeerName = await getPeerAlias(user.id)
 
     const shell = (
         <div className="flex h-[100dvh] bg-background text-foreground">

@@ -436,6 +436,8 @@ model UserProfile {
   notifySocial    Boolean @default(true)
   // Receive push notifications for two-person direct messages (T-GB-024).
   dmNotify        Boolean @default(true)
+  // What this user sees as the other DM person's name; null = default alias (T-GB-027f).
+  dmPeerAlias     String?
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
