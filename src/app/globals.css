@@ -50,3 +50,61 @@
     @apply bg-background text-foreground;
   }
 }
+
+/*
+ * DM chat colour themes (T-GB-029b). Only the private chat area: the variables are redefined on the wrapper
+ * [data-dm-root] (earth when no attribute, which is also the server-rendered state) and, on desktop, on the
+ * app content column that contains it so no black edges show around the centred chat. The locked fake chat,
+ * privacy cover and search panel live inside the same wrapper and so share the palette.
+ * Contrast (WCAG): bubble text, quote text, timestamps and muted text are all at least 4.5:1 in both themes.
+ */
+[data-dm-root],
+[data-app-content]:has([data-dm-root]) {
+  --background: 30 10% 14%;
+  --foreground: 36 25% 92%;
+  --card: 30 9% 18%;
+  --card-foreground: 36 25% 92%;
+  --popover: 30 9% 18%;
+  --popover-foreground: 36 25% 92%;
+  --primary: 15 36% 44%;
+  --primary-foreground: 36 30% 97%;
+  --secondary: 30 8% 22%;
+  --secondary-foreground: 36 20% 90%;
+  --muted: 30 8% 22%;
+  --muted-foreground: 33 14% 72%;
+  --accent: 30 8% 25%;
+  --accent-foreground: 36 25% 92%;
+  --border: 30 8% 28%;
+  --input: 30 8% 30%;
+  --ring: 18 45% 62%;
+}
+
+[data-dm-root][data-dm-theme="gray"],
+[data-app-content]:has([data-dm-root][data-dm-theme="gray"]) {
+  --background: 220 3% 20%;
+  --foreground: 40 10% 94%;
+  --card: 220 3% 25%;
+  --card-foreground: 40 10% 94%;
+  --popover: 220 3% 25%;
+  --popover-foreground: 40 10% 94%;
+  --primary: 18 34% 42%;
+  --primary-foreground: 40 30% 98%;
+  --secondary: 220 3% 29%;
+  --secondary-foreground: 40 10% 92%;
+  --muted: 220 3% 29%;
+  --muted-foreground: 40 6% 72%;
+  --accent: 220 3% 32%;
+  --accent-foreground: 40 10% 94%;
+  --border: 220 3% 34%;
+  --input: 220 3% 36%;
+  --ring: 18 45% 64%;
+}
+
+[data-dm-root] {
+  color: hsl(var(--foreground));
+}
+
+[data-app-content]:has([data-dm-root]) {
+  background-color: hsl(var(--background));
+  color: hsl(var(--foreground));
+}

@@ -33,7 +33,7 @@ export default async function AppLayout({
             <DesktopSidebar userName={user.name} avatarUrl={profile?.avatarUrl || null} showMessages={canUseDm(user.id)} />
 
             {/* Main content area */}
-            <div className="flex flex-col flex-1 min-w-0">
+            <div data-app-content="" className="flex flex-col flex-1 min-w-0">
                 {/* Top bar */}
                 <TopBar userName={user.name} avatarUrl={profile?.avatarUrl || null} />
 

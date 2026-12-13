@@ -3,6 +3,8 @@ import { getPeerNameInfo } from "@/lib/dm-alias"
 import { requireAuth } from "@/lib/auth"
 import { getDmPeerId, resolveDmLock } from "@/lib/dm-access"
 import { isStickerAdmin } from "@/lib/sticker-access"
+import { DM_THEME_PRE_PAINT_SCRIPT } from "@/lib/dm-theme"
+import DmThemeRoot from "./DmThemeRoot"
 import MessagesShell from "./MessagesShell"
 
 /**
@@ -25,6 +27,8 @@ export default async function MessagesEntry({ initialView }: { initialView: "cha
     const { disguised, locked } = await resolveDmLock(user.id)
 
     return (
+        <DmThemeRoot>
+        <script dangerouslySetInnerHTML={{ __html: DM_THEME_PRE_PAINT_SCRIPT }} />
         <MessagesShell
             meId={user.id}
             peerName={peerInfo.name}
@@ -34,5 +38,6 @@ export default async function MessagesEntry({ initialView }: { initialView: "cha
             isStickerAdmin={admin}
             initialView={initialView}
         />
+        </DmThemeRoot>
     )
 }

@@ -462,7 +462,7 @@ export default function MessagesClient({
                     title={dmNotify ? "私訊通知：開" : "私訊通知：關"}
                     className={cn(
                         "hidden sm:block p-2 rounded-lg transition-colors disabled:opacity-40",
-                        dmNotify ? "text-primary hover:bg-muted" : "text-muted-foreground hover:bg-muted"
+                        dmNotify ? "text-ring hover:bg-muted" : "text-muted-foreground hover:bg-muted"
                     )}
                 >
                     {dmNotify === false ? <BellOff className="h-5 w-5" /> : <Bell className="h-5 w-5" />}
@@ -509,7 +509,7 @@ export default function MessagesClient({
                                     onClick={() => { setMenuOpen(false); void toggleNotify() }}
                                     className="flex w-full items-center gap-2 px-3 py-3 text-sm hover:bg-muted disabled:opacity-40 sm:hidden"
                                 >
-                                    {dmNotify === false ? <BellOff className="h-4 w-4" /> : <Bell className="h-4 w-4 text-primary" />}
+                                    {dmNotify === false ? <BellOff className="h-4 w-4" /> : <Bell className="h-4 w-4 text-ring" />}
                                     {dmNotify === false ? "私訊通知：關" : "私訊通知：開"}
                                 </button>
                                 <button

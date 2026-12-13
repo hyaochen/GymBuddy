@@ -5,6 +5,8 @@ import { Loader2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
+import { DM_THEME_ATTR, DM_THEME_OPTIONS } from "@/lib/dm-theme"
+import { useDmTheme } from "./DmThemeRoot"
 
 const CODE_MAX = 32
 const ALIAS_MAX = 12
@@ -34,6 +36,7 @@ export default function DisguiseSettingsDialog({
     /** Spreadsheet look (plain slate modal) for the desktop sheet view, where the app's own dialog would sit underneath. */
     sheet?: boolean
 }) {
+    const { theme, setTheme } = useDmTheme()
     const [code, setCode] = useState("")
     const [busy, setBusy] = useState(false)
     const [error, setError] = useState<string | null>(null)
@@ -201,7 +204,7 @@ export default function DisguiseSettingsDialog({
 
     return (
         <Dialog open={open} onOpenChange={o => { if (!busy) onOpenChange(o) }}>
-            <DialogContent className="max-w-[420px]">
+            <DialogContent className="max-w-[420px]" data-dm-root="" {...{ [DM_THEME_ATTR]: theme }}>
                 <DialogHeader>
                     <DialogTitle>偽裝設定</DialogTitle>
                     <DialogDescription>{description}</DialogDescription>
@@ -213,6 +216,31 @@ export default function DisguiseSettingsDialog({
                         save()
                     }}
                 >
+                    <fieldset className="grid gap-1.5 text-sm" data-testid="dm-theme-picker">
+                        <legend className="mb-1.5">聊天配色</legend>
+                        <div className="grid grid-cols-2 gap-2">
+                            {DM_THEME_OPTIONS.map(o => (
+                                <button
+                                    key={o.value}
+                                    type="button"
+                                    aria-pressed={theme === o.value}
+                                    data-testid={`dm-theme-${o.value}`}
+                                    onClick={() => setTheme(o.value)}
+                                    className={`flex flex-col gap-2 rounded-lg border p-2 text-left ${theme === o.value ? "border-ring ring-2 ring-ring" : "border-border hover:bg-muted"}`}
+                                >
+                                    <span className="flex h-12 flex-col justify-center gap-1 rounded-md px-2" style={{ backgroundColor: o.bg }} aria-hidden="true">
+                                        <span className="h-3 w-3/5 rounded-full" style={{ backgroundColor: o.peer }} />
+                                        <span className="ml-auto h-3 w-3/5 rounded-full" style={{ backgroundColor: o.mine }} />
+                                    </span>
+                                    <span className="flex items-center gap-1.5">
+                                        <span className={`inline-block h-3.5 w-3.5 rounded-full border ${theme === o.value ? "border-ring bg-ring" : "border-muted-foreground"}`} aria-hidden="true" />
+                                        {o.label}
+                                    </span>
+                                </button>
+                            ))}
+                        </div>
+                        <p className="text-xs text-muted-foreground">只影響這台裝置的聊天畫面，點選後立即套用。</p>
+                    </fieldset>
                     <div className="grid gap-1 text-sm">
                         <label htmlFor="peer-alias">對方代稱（1 到 {ALIAS_MAX} 字）</label>
                         <div className="flex gap-2">
