@@ -1,5 +1,5 @@
 import { notFound } from "next/navigation"
-import { getPeerAlias } from "@/lib/dm-alias"
+import { getPeerNameInfo } from "@/lib/dm-alias"
 import { requireAuth } from "@/lib/auth"
 import { getDmPeerId, resolveDmLock } from "@/lib/dm-access"
 import { isStickerAdmin } from "@/lib/sticker-access"
@@ -16,8 +16,8 @@ export default async function MessagesEntry({ initialView }: { initialView: "cha
     const admin = isStickerAdmin(user.id)
     if (initialView === "stickers" && !admin) notFound()
 
-    // Only the alias is ever read: the other person's real name and avatar never go into this page.
-    const peerAlias = await getPeerAlias(user.id)
+    // The viewer's alias if set, else the other person's normal name; their avatar never goes into this page.
+    const peerInfo = await getPeerNameInfo(user.id, peerId)
 
     // Disguise on and no live unlock token: the page is only the shell, no message data is rendered
     // into the HTML or the RSC payload (messages are fetched by the client after unlocking).
@@ -27,7 +27,8 @@ export default async function MessagesEntry({ initialView }: { initialView: "cha
     return (
         <MessagesShell
             meId={user.id}
-            peerName={peerAlias}
+            peerName={peerInfo.name}
+            peerAliasSetting={peerInfo.alias ?? ""}
             disguiseEnabled={disguised}
             initiallyLocked={locked}
             isStickerAdmin={admin}

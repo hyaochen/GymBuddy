@@ -28,9 +28,9 @@ export default function DisguiseSettingsDialog({
     enabled: boolean
     onSaved: () => void
     onRemoved: () => void
-    /** The name shown for the other person (never their real name) and the callback after it was changed. */
+    /** The alias this person saved ("" when none) and the callback after it was changed (alias, name now shown). */
     peerAlias: string
-    onAliasSaved: (alias: string) => void
+    onAliasSaved: (alias: string, shownName: string) => void
     /** Spreadsheet look (plain slate modal) for the desktop sheet view, where the app's own dialog would sit underneath. */
     sheet?: boolean
 }) {
@@ -58,11 +58,11 @@ export default function DisguiseSettingsDialog({
                 body: JSON.stringify({ peerAlias: v }),
             })
             if (res.ok) {
-                const data = (await res.json().catch(() => ({}))) as { peerAlias?: string }
-                const saved = data.peerAlias || "測試"
+                const data = (await res.json().catch(() => ({}))) as { peerAlias?: string; peerName?: string }
+                const saved = data.peerAlias || ""
                 setAlias(saved)
                 setAliasMsg("已儲存")
-                onAliasSaved(saved)
+                onAliasSaved(saved, data.peerName || saved || "對方")
             } else if (res.status === 404) setAliasMsg("目前無法變更，請重新解鎖")
             else setAliasMsg("儲存失敗，請檢查輸入內容")
         } catch {
@@ -143,10 +143,11 @@ export default function DisguiseSettingsDialog({
                     <p className="text-base font-medium">偽裝設定</p>
                     <p className="mt-1 text-xs text-slate-500">{description}</p>
                     <div className="mt-3 grid gap-1">
-                        <label htmlFor="peer-alias-sheet">對方代稱（1 到 {ALIAS_MAX} 字，留空＝預設）</label>
+                        <label htmlFor="peer-alias-sheet">對方代稱（1 到 {ALIAS_MAX} 字，留空則顯示對方名稱）</label>
                         <div className="flex gap-2">
                             <input
                                 id="peer-alias-sheet"
+                                placeholder="例如：測試"
                                 type="text"
                                 autoComplete="off"
                                 spellCheck={false}
@@ -212,10 +213,11 @@ export default function DisguiseSettingsDialog({
                     }}
                 >
                     <div className="grid gap-1 text-sm">
-                        <label htmlFor="peer-alias">對方代稱（1 到 {ALIAS_MAX} 字，留空＝預設）</label>
+                        <label htmlFor="peer-alias">對方代稱（1 到 {ALIAS_MAX} 字，留空則顯示對方名稱）</label>
                         <div className="flex gap-2">
                             <Input
                                 id="peer-alias"
+                                placeholder="例如：測試"
                                 type="text"
                                 autoComplete="off"
                                 spellCheck={false}

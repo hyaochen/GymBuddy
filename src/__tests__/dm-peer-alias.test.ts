@@ -23,7 +23,7 @@ vi.mock('@/lib/rate-limiter', () => ({
 }))
 
 import { NextRequest } from 'next/server'
-import { DEFAULT_PEER_ALIAS, PEER_ALIAS_MAX, cleanPeerAlias, getPeerAlias } from '../lib/dm-alias'
+import { PEER_ALIAS_MAX, cleanPeerAlias, getPeerName, getPeerNameInfo } from '../lib/dm-alias'
 import * as settingsRoute from '../app/api/messages/settings/route'
 import * as messagesRoute from '../app/api/messages/route'
 
@@ -31,8 +31,7 @@ const ME = '甲-id-0001'
 const PEER = '乙-id-0002'
 
 describe('對方代稱', () => {
-    it('預設是「測試」，上限 12 字', () => {
-        expect(DEFAULT_PEER_ALIAS).toBe('測試')
+    it('代稱上限 12 字', () => {
         expect(PEER_ALIAS_MAX).toBe(12)
     })
 
@@ -47,21 +46,39 @@ describe('對方代稱', () => {
         expect(cleanPeerAlias(null)).toBeNull()
     })
 
-    it('getPeerAlias：沒設定、沒有 profile、查詢失敗都回「測試」；有設定回自訂值', async () => {
-        mocks.prisma.userProfile.findUnique.mockResolvedValueOnce(null)
-        expect(await getPeerAlias(ME)).toBe('測試')
-        mocks.prisma.userProfile.findUnique.mockResolvedValueOnce({ dmPeerAlias: null })
-        expect(await getPeerAlias(ME)).toBe('測試')
-        mocks.prisma.userProfile.findUnique.mockRejectedValueOnce(new Error('db down'))
-        expect(await getPeerAlias(ME)).toBe('測試')
-        mocks.prisma.userProfile.findUnique.mockResolvedValueOnce({ dmPeerAlias: '阿宏' })
-        expect(await getPeerAlias(ME)).toBe('阿宏')
-        // only the alias column of the viewer is read
+    it('getPeerName：有代稱用代稱，且不去讀對方的使用者資料', async () => {
+        mocks.prisma.user.findUnique.mockClear()
+        mocks.prisma.userProfile.findUnique.mockResolvedValueOnce({ dmPeerAlias: '測試' })
+        expect(await getPeerName(ME, PEER)).toBe('測試')
         expect(mocks.prisma.userProfile.findUnique).toHaveBeenLastCalledWith({ where: { userId: ME }, select: { dmPeerAlias: true } })
+        expect(mocks.prisma.user.findUnique).not.toHaveBeenCalled()
+    })
+
+    it('getPeerName：沒代稱（null、空字串、沒有 profile）用對方的顯示名稱，沒有顯示名稱用帳號名稱', async () => {
+        for (const row of [null, { dmPeerAlias: null }, { dmPeerAlias: '   ' }]) {
+            mocks.prisma.userProfile.findUnique.mockResolvedValueOnce(row)
+            mocks.prisma.user.findUnique.mockResolvedValueOnce({ name: '帳號乙', profile: { displayName: ' 王小明 ' } })
+            expect(await getPeerName(ME, PEER)).toBe('王小明')
+        }
+        expect(mocks.prisma.user.findUnique).toHaveBeenLastCalledWith({ where: { id: PEER }, select: { name: true, profile: { select: { displayName: true } } } })
+        mocks.prisma.userProfile.findUnique.mockResolvedValueOnce(null)
+        mocks.prisma.user.findUnique.mockResolvedValueOnce({ name: '帳號乙', profile: { displayName: '   ' } })
+        expect(await getPeerName(ME, PEER)).toBe('帳號乙')
+        mocks.prisma.userProfile.findUnique.mockResolvedValueOnce(null)
+        mocks.prisma.user.findUnique.mockResolvedValueOnce({ name: '帳號乙', profile: null })
+        expect(await getPeerNameInfo(ME, PEER)).toEqual({ name: '帳號乙', alias: null })
+    })
+
+    it('getPeerName：查詢失敗或找不到對方時回「對方」', async () => {
+        mocks.prisma.userProfile.findUnique.mockRejectedValueOnce(new Error('db down'))
+        expect(await getPeerName(ME, PEER)).toBe('對方')
+        mocks.prisma.userProfile.findUnique.mockResolvedValueOnce(null)
+        mocks.prisma.user.findUnique.mockResolvedValueOnce(null)
+        expect(await getPeerName(ME, PEER)).toBe('對方')
     })
 })
 
-describe('私訊 API 不帶對方真名', () => {
+describe('私訊 API 的對方名稱', () => {
     const OLD = process.env.DM_ALLOWED_USER_IDS
     beforeEach(() => {
         vi.clearAllMocks()
@@ -81,7 +98,7 @@ describe('私訊 API 不帶對方真名', () => {
         else process.env.DM_ALLOWED_USER_IDS = OLD
     })
 
-    it('GET /api/messages 的回應沒有真名，也沒有去查對方的使用者資料', async () => {
+    it('GET /api/messages 的回應沒有對方名稱與頭像，也沒有去查對方的使用者資料', async () => {
         const res = await messagesRoute.GET(new NextRequest('http://localhost/api/messages'))
         expect(res.status).toBe(200)
         const text = await res.text()
@@ -90,22 +107,31 @@ describe('私訊 API 不帶對方真名', () => {
         expect(mocks.prisma.user.findUnique).not.toHaveBeenCalled()
     })
 
-    it('設定 API：沒設定回「測試」；改成自訂；留空改回預設；超過 12 字 400', async () => {
-        mocks.prisma.userProfile.findUnique.mockResolvedValue({ dmNotify: true, dmPeerAlias: null })
-        const get = await settingsRoute.GET()
-        expect(await get.json()).toEqual({ dmNotify: true, peerAlias: '測試' })
+    it('設定 API：有代稱不回真名；沒代稱回對方顯示名稱；改成自訂；清空回 NULL；超過 12 字 400', async () => {
+        const jget = async () => (await settingsRoute.GET()).json()
+        mocks.prisma.userProfile.findUnique.mockResolvedValue({ dmNotify: true, dmPeerAlias: '測試' })
+        const withAlias = await jget()
+        expect(withAlias).toEqual({ dmNotify: true, peerAlias: '測試', peerName: '測試' })
+        expect(JSON.stringify(withAlias)).not.toContain(REAL_NAME)
+        expect(mocks.prisma.user.findUnique).not.toHaveBeenCalled()
 
-        mocks.prisma.userProfile.upsert.mockResolvedValue({ dmNotify: true, dmPeerAlias: '阿宏' })
+        mocks.prisma.userProfile.findUnique.mockResolvedValue({ dmNotify: true, dmPeerAlias: null })
+        expect(await jget()).toEqual({ dmNotify: true, peerAlias: '', peerName: REAL_NAME })
+        expect(JSON.stringify(mocks.prisma.user.findUnique.mock.calls)).not.toContain('avatarUrl')
+
         const put = (body: unknown) => settingsRoute.PUT(new NextRequest('http://localhost/api/messages/settings', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }))
+        mocks.prisma.userProfile.findUnique.mockResolvedValue({ dmPeerAlias: '阿宏' })
+        mocks.prisma.userProfile.upsert.mockResolvedValue({ dmNotify: true, dmPeerAlias: '阿宏' })
         const ok = await put({ peerAlias: ' 阿宏 ' })
         expect(ok.status).toBe(200)
-        expect(await ok.json()).toEqual({ dmNotify: true, peerAlias: '阿宏' })
+        expect(await ok.json()).toEqual({ dmNotify: true, peerAlias: '阿宏', peerName: '阿宏' })
         expect(mocks.prisma.userProfile.upsert.mock.calls[0][0].where).toEqual({ userId: ME })
         expect(mocks.prisma.userProfile.upsert.mock.calls[0][0].update).toEqual({ dmPeerAlias: '阿宏' })
 
+        mocks.prisma.userProfile.findUnique.mockResolvedValue({ dmPeerAlias: null })
         mocks.prisma.userProfile.upsert.mockResolvedValue({ dmNotify: true, dmPeerAlias: null })
         const reset = await put({ peerAlias: '   ' })
-        expect(await reset.json()).toEqual({ dmNotify: true, peerAlias: '測試' })
+        expect(await reset.json()).toEqual({ dmNotify: true, peerAlias: '', peerName: REAL_NAME })
         expect(mocks.prisma.userProfile.upsert.mock.calls[1][0].update).toEqual({ dmPeerAlias: null })
 
         expect((await put({ peerAlias: '一二三四五六七八九十甲乙丙' })).status).toBe(400)
@@ -128,7 +154,7 @@ function walk(dir: string, out: string[] = []): string[] {
     return out
 }
 
-describe('私訊程式碼不讀對方真名／頭像（靜態檢查）', () => {
+describe('私訊程式碼不讀對方頭像，姓名只經 dm-alias（靜態檢查）', () => {
     const root = join(__dirname, '..')
     const files = [
         ...walk(join(root, 'app/api/messages')),
@@ -150,12 +176,12 @@ describe('私訊程式碼不讀對方真名／頭像（靜態檢查）', () => {
         expect(offenders).toEqual([])
     })
 
-    it('入口頁與通話層只取代稱', () => {
+    it('入口頁與通話層只取 getPeerName', () => {
         const entry = readFileSync(join(root, 'app/(app)/messages/MessagesEntry.tsx'), 'utf8')
-        expect(entry).toContain('getPeerAlias(user.id)')
+        expect(entry).toContain('getPeerNameInfo(user.id')
         expect(entry).not.toContain('prisma.user')
         const layout = readFileSync(join(root, 'app/(app)/layout.tsx'), 'utf8')
-        expect(layout).toContain('getPeerAlias(user.id)')
+        expect(layout).toContain('getPeerName(user.id')
         expect(layout).not.toContain('prisma.user.findUnique')
     })
 })

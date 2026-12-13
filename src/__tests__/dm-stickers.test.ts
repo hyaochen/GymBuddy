@@ -123,6 +123,7 @@ const h = vi.hoisted(() => {
         },
         dmClear: { findUnique: vi.fn(async () => null), upsert: vi.fn() },
         userProfile: { findUnique: vi.fn(async () => ({ dmNotify: true, displayName: '小明' })) },
+        user: { findUnique: vi.fn(async () => ({ name: '小明', profile: { displayName: '小明' } })) },
         $transaction: vi.fn(async (ops: Promise<unknown>[]) => Promise.all(ops)),
     }
     return {
@@ -532,8 +533,8 @@ describe('小工具', () => {
     })
 
     it('推播：貼圖寫「傳送了貼圖」；偽裝收件人只收中性文字', async () => {
-        await notifyDmRecipient(PEER, 'sticker')
-        expect(h.sendPushToMany).toHaveBeenLastCalledWith([PEER], '新訊息', '測試 傳送了貼圖', 'dm')
+        await notifyDmRecipient(PEER, 'sticker', '測試甲-id-aaaa')
+        expect(h.sendPushToMany).toHaveBeenLastCalledWith([PEER], '新訊息', '小明 傳送了貼圖', 'dm')
         h.state.disguised = true
         await notifyDmRecipient(PEER, 'sticker')
         const last = h.sendPushToMany.mock.calls.at(-1)!

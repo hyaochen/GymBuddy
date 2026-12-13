@@ -1,7 +1,7 @@
 import prisma from '@/lib/prisma'
 import { sendPushToMany } from '@/lib/push-scheduler'
 import { canNotify } from '@/lib/social-privacy'
-import { getPeerAlias } from '@/lib/dm-alias'
+import { getPeerName } from '@/lib/dm-alias'
 import { isDisguised } from '@/lib/dm-disguise'
 import { NEUTRAL_PUSH_BODY, NEUTRAL_PUSH_TITLE } from '@/lib/dm-neutral-push'
 import { CallHub, RING_TIMEOUT_MS, type ActiveCall, type BusyInfo, type EndedInfo } from '@/lib/call-hub'
@@ -25,7 +25,7 @@ async function pushIncoming(call: ActiveCall): Promise<void> {
             await sendPushToMany([call.calleeId], NEUTRAL_PUSH_TITLE, NEUTRAL_PUSH_BODY, 'call')
             return
         }
-        const who = await getPeerAlias(call.calleeId)
+        const who = await getPeerName(call.calleeId, call.callerId)
         const title = call.type === 'video' ? `${who} 視訊來電` : `${who} 來電`
         await sendPushToMany([call.calleeId], title, '', 'call')
     } catch {

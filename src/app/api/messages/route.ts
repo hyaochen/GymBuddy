@@ -247,7 +247,7 @@ export async function POST(req: NextRequest) {
     if (inlineIds.length > 0) await recordStickerUses(prisma, user.id, inlineIds)
 
     // Push carries no message text, only who wrote. Fire and forget.
-    void notifyDmRecipient(peerId, stickerId ? 'sticker' : 'text')
+    void notifyDmRecipient(peerId, stickerId ? 'sticker' : 'text', user.id)
 
     const dto = toMessageDto(created as DmRow, user.id, await getClearedAt(prisma, user.id))
     if (inlineIds.length > 0) {

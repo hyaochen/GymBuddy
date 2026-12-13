@@ -416,7 +416,7 @@ describe('鎖住時所有私訊 API 都不回真資料', () => {
 
     it('通知設定：讀回固定值、不寫入', async () => {
         const get = await settingsRoute.GET()
-        expect(await get.json()).toEqual({ dmNotify: true, peerAlias: '測試' })
+        expect(await get.json()).toEqual({ dmNotify: true, peerAlias: '', peerName: '' })
         expect(h.prisma.userProfile.findUnique).not.toHaveBeenCalled()
         const put = await settingsRoute.PUT(jsonReq('/api/messages/settings', { dmNotify: false }, 'PUT'))
         expect(put.status).toBe(404)
@@ -497,12 +497,20 @@ describe('推播中性文字', () => {
         expect(JSON.stringify(h.sendPushToMany.mock.calls[0])).not.toContain('測試甲')
     })
 
-    it('未設定偽裝的收件人：「新訊息」加代稱，不帶真名', async () => {
-        await notifyDmRecipient(PEER)
+    it('未設定偽裝的收件人：有代稱用代稱，不帶真名', async () => {
+        h.prisma.userProfile.findUnique.mockImplementation(async () => ({ dmNotify: true, displayName: '小明', dmPeerAlias: '測試' }))
+        await notifyDmRecipient(PEER, 'text', ME)
         const [, title, body] = h.sendPushToMany.mock.calls[0]
         expect(title).toBe('新訊息')
         expect(body).toContain('測試')
         expect(body).not.toContain('小明')
+    })
+
+    it('未設定偽裝的收件人：沒代稱用寄件人的正常名稱', async () => {
+        await notifyDmRecipient(PEER, 'text', ME)
+        const [, title, body] = h.sendPushToMany.mock.calls[0]
+        expect(title).toBe('新訊息')
+        expect(body).toBe('小明 傳了一則訊息')
     })
 
     it('偽裝收件人關掉私訊通知時仍然不發', async () => {

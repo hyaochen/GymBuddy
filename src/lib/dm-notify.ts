@@ -1,7 +1,7 @@
 import prisma from '@/lib/prisma'
 import { sendPushToMany } from '@/lib/push-scheduler'
 import { canNotify } from '@/lib/social-privacy'
-import { getPeerAlias } from '@/lib/dm-alias'
+import { getPeerName } from '@/lib/dm-alias'
 import { isDisguised } from '@/lib/dm-disguise'
 import { dmPushBody } from '@/lib/dm-stickers'
 import { NEUTRAL_PUSH_BODY, NEUTRAL_PUSH_TITLE } from '@/lib/dm-neutral-push'
@@ -11,7 +11,7 @@ import { NEUTRAL_PUSH_BODY, NEUTRAL_PUSH_TITLE } from '@/lib/dm-neutral-push'
  * push switch and the per-person dmNotify switch. The payload never carries
  * the message text. Failures are swallowed and nothing about the message is logged.
  */
-export async function notifyDmRecipient(recipientId: string, kind: 'text' | 'sticker' = 'text'): Promise<boolean> {
+export async function notifyDmRecipient(recipientId: string, kind: 'text' | 'sticker' = 'text', senderId?: string): Promise<boolean> {
     try {
         const recipient = await prisma.userProfile.findUnique({
             where: { userId: recipientId },
@@ -24,7 +24,7 @@ export async function notifyDmRecipient(recipientId: string, kind: 'text' | 'sti
             await sendPushToMany([recipientId], NEUTRAL_PUSH_TITLE, NEUTRAL_PUSH_BODY, 'dm')
             return true
         }
-        const who = await getPeerAlias(recipientId)
+        const who = await getPeerName(recipientId, senderId)
         await sendPushToMany([recipientId], '新訊息', dmPushBody(who, kind), 'dm')
         return true
     } catch {

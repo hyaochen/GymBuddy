@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
         dmClear: { findUnique: vi.fn(), upsert: vi.fn() },
         dmDisguise: { findUnique: vi.fn() },
         userProfile: { findUnique: vi.fn() },
+        user: { findUnique: vi.fn() },
         $transaction: vi.fn(),
     },
 }))
@@ -320,8 +321,10 @@ describe('私訊推播開關', () => {
         mocks.prisma.userProfile.findUnique
             .mockResolvedValueOnce({ dmNotify: true })
             .mockResolvedValueOnce({ dmPeerAlias: '小明' })
-        expect(await notifyDmRecipient(BOB)).toBe(true)
+        expect(await notifyDmRecipient(BOB, 'text', ALICE)).toBe(true)
         expect(mocks.sendPushToMany).toHaveBeenCalledWith([BOB], '新訊息', '小明 傳了一則訊息', 'dm')
+        // an alias means the sender's real name is never read
+        expect(mocks.prisma.user.findUnique).not.toHaveBeenCalled()
     })
 
     it('dmNotify=false 不推播', async () => {
@@ -337,9 +340,23 @@ describe('私訊推播開關', () => {
         expect(mocks.sendPushToMany).not.toHaveBeenCalled()
     })
 
-    it('收件人沒有 profile 列 → 預設推播，名稱用預設代稱「測試」', async () => {
+    it('收件人沒設代稱 → 推播用寄件人的正常名稱（顯示名稱去空白，沒有則帳號名稱）', async () => {
+        mocks.prisma.userProfile.findUnique.mockResolvedValueOnce({ dmNotify: true }).mockResolvedValueOnce({ dmPeerAlias: null })
+        mocks.prisma.user.findUnique.mockResolvedValueOnce({ name: '帳號甲', profile: { displayName: ' 王小明 ' } })
+        expect(await notifyDmRecipient(BOB, 'text', ALICE)).toBe(true)
+        expect(mocks.sendPushToMany).toHaveBeenCalledWith([BOB], '新訊息', '王小明 傳了一則訊息', 'dm')
+        expect(mocks.prisma.user.findUnique.mock.calls[0][0].where).toEqual({ id: ALICE })
+
+        mocks.prisma.userProfile.findUnique.mockResolvedValueOnce({ dmNotify: true }).mockResolvedValueOnce({ dmPeerAlias: null })
+        mocks.prisma.user.findUnique.mockResolvedValueOnce({ name: '帳號甲', profile: { displayName: null } })
+        await notifyDmRecipient(BOB, 'text', ALICE)
+        expect(mocks.sendPushToMany).toHaveBeenLastCalledWith([BOB], '新訊息', '帳號甲 傳了一則訊息', 'dm')
+    })
+
+    it('收件人沒有 profile 列 → 預設推播，名稱用寄件人的正常名稱', async () => {
         mocks.prisma.userProfile.findUnique.mockResolvedValueOnce(null).mockResolvedValueOnce(null)
-        expect(await notifyDmRecipient(BOB)).toBe(true)
-        expect(mocks.sendPushToMany).toHaveBeenCalledWith([BOB], '新訊息', '測試 傳了一則訊息', 'dm')
+        mocks.prisma.user.findUnique.mockResolvedValueOnce({ name: '帳號甲', profile: null })
+        expect(await notifyDmRecipient(BOB, 'text', ALICE)).toBe(true)
+        expect(mocks.sendPushToMany).toHaveBeenCalledWith([BOB], '新訊息', '帳號甲 傳了一則訊息', 'dm')
     })
 })

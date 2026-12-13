@@ -102,6 +102,7 @@ const ACTIVITY_EVENTS = ["pointerdown", "pointermove", "keydown", "beforeinput",
 export default function MessagesShell({
     meId,
     peerName: initialPeerName,
+    peerAliasSetting: initialAliasSetting,
     disguiseEnabled,
     initiallyLocked,
     isStickerAdmin,
@@ -109,6 +110,8 @@ export default function MessagesShell({
 }: {
     meId: string
     peerName: string
+    /** The alias this person saved, "" when none. */
+    peerAliasSetting: string
     disguiseEnabled: boolean
     initiallyLocked: boolean
     isStickerAdmin: boolean
@@ -122,6 +125,7 @@ export default function MessagesShell({
     const [settingsOpen, setSettingsOpen] = useState(false)
     // What this person sees for the other side; changed in the settings dialog, never a real name.
     const [peerName, setPeerName] = useState(initialPeerName)
+    const [aliasSetting, setAliasSetting] = useState(initialAliasSetting)
     const router = useRouter()
     const call = useCall()
     const isDesktop = useIsDesktop()
@@ -336,9 +340,10 @@ export default function MessagesShell({
                 open={settingsOpen}
                 onOpenChange={setSettingsOpen}
                 enabled={enabled}
-                peerAlias={peerName}
-                onAliasSaved={alias => {
-                    setPeerName(alias)
+                peerAlias={aliasSetting}
+                onAliasSaved={(alias, shownName) => {
+                    setAliasSetting(alias)
+                    setPeerName(shownName)
                     // The call layer gets the name from the layout, so refresh it too.
                     router.refresh()
                 }}

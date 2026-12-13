@@ -336,7 +336,7 @@ describe('call service wiring', () => {
 
     it('pushes "name calls" with an empty body when the app did not ack ringing', async () => {
         mocks.canNotify.mockResolvedValue(true)
-        // The callee's own alias for the caller is what the notice shows; the caller's real name is never read.
+        // The callee's own alias for the caller is what the notice shows; with an alias the caller's real name is never read.
         mocks.prisma.user.findUnique.mockResolvedValue({ name: '王小明', profile: { displayName: '王小明' } })
         mocks.prisma.userProfile.findUnique.mockResolvedValue({ dmPeerAlias: '阿宏' })
         mocks.prisma.directMessage.create.mockResolvedValue({})
@@ -347,14 +347,26 @@ describe('call service wiring', () => {
         expect(JSON.stringify(mocks.sendPushToMany.mock.calls)).not.toContain('王小明')
     })
 
+    it('callee without an alias sees the caller\'s normal name in the call push', async () => {
+        mocks.canNotify.mockResolvedValue(true)
+        mocks.prisma.user.findUnique.mockResolvedValue({ name: '帳號甲', profile: { displayName: ' 王小明 ' } })
+        mocks.prisma.userProfile.findUnique.mockResolvedValue({ dmPeerAlias: null })
+        mocks.prisma.directMessage.create.mockResolvedValue({})
+        const { getCallHub, PUSH_DELAY_MS } = await loadService()
+        getCallHub().handle(A, B, OFFER)
+        await vi.advanceTimersByTimeAsync(PUSH_DELAY_MS + 10)
+        expect(mocks.sendPushToMany).toHaveBeenCalledWith([B], '王小明 來電', '', 'call')
+        expect(mocks.prisma.user.findUnique.mock.calls[0][0].where).toEqual({ id: A })
+    })
+
     it('uses the video title for video calls', async () => {
         mocks.canNotify.mockResolvedValue(true)
-        mocks.prisma.user.findUnique.mockResolvedValue({ name: '帳號', profile: null })
+        mocks.prisma.user.findUnique.mockResolvedValue({ name: '帳號甲', profile: null })
         mocks.prisma.userProfile.findUnique.mockResolvedValue(null)
         const { getCallHub, PUSH_DELAY_MS } = await loadService()
         getCallHub().handle(A, B, { ...OFFER, callType: 'video' })
         await vi.advanceTimersByTimeAsync(PUSH_DELAY_MS + 10)
-        expect(mocks.sendPushToMany).toHaveBeenCalledWith([B], '測試 視訊來電', '', 'call')
+        expect(mocks.sendPushToMany).toHaveBeenCalledWith([B], '帳號甲 視訊來電', '', 'call')
     })
 
     it('does not push when a visible app already acked ringing', async () => {
@@ -385,6 +397,7 @@ describe('call service wiring', () => {
         expect(mocks.sendPushToMany).toHaveBeenCalledTimes(1)
         // Only the alias column is read; the dmNotify switch never is.
         for (const call of mocks.prisma.userProfile.findUnique.mock.calls) expect(call[0].select).toEqual({ dmPeerAlias: true })
+        expect(JSON.stringify(mocks.prisma.user.findUnique.mock.calls)).not.toContain('avatar')
     })
 })
 

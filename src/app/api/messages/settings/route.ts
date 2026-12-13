@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import prisma from '@/lib/prisma'
 import { requireDmUser } from '@/lib/dm-access'
-import { cleanPeerAlias, DEFAULT_PEER_ALIAS, PEER_ALIAS_MAX } from '@/lib/dm-alias'
+import { cleanPeerAlias, getPeerNameInfo, PEER_ALIAS_MAX } from '@/lib/dm-alias'
 
 export const dynamic = 'force-dynamic'
 const NO_STORE = { 'Cache-Control': 'private, no-store' }
@@ -10,13 +10,16 @@ export async function GET() {
     const guard = await requireDmUser()
     if (guard instanceof NextResponse) return guard
     // Locked: a fixed answer, the stored setting is not read.
-    if (guard.locked) return NextResponse.json({ dmNotify: true, peerAlias: DEFAULT_PEER_ALIAS }, { headers: NO_STORE })
+    if (guard.locked) return NextResponse.json({ dmNotify: true, peerAlias: '', peerName: '' }, { headers: NO_STORE })
     const profile = await prisma.userProfile.findUnique({
         where: { userId: guard.user.id },
-        select: { dmNotify: true, dmPeerAlias: true },
+        select: { dmNotify: true },
     })
+    // peerAlias is the saved alias ('' when none); peerName is what this viewer sees: the alias, else the
+    // other person's normal name (read only when there is no alias, never their avatar).
+    const info = await getPeerNameInfo(guard.user.id, guard.peerId)
     return NextResponse.json(
-        { dmNotify: profile?.dmNotify ?? true, peerAlias: cleanPeerAlias(profile?.dmPeerAlias) ?? DEFAULT_PEER_ALIAS },
+        { dmNotify: profile?.dmNotify ?? true, peerAlias: info.alias ?? '', peerName: info.name },
         { headers: NO_STORE },
     )
 }
@@ -38,7 +41,7 @@ export async function PUT(req: NextRequest) {
         data.dmNotify = body.dmNotify
     }
     if (body.peerAlias !== undefined) {
-        // Empty string puts the default back; anything else must be 1 to PEER_ALIAS_MAX characters.
+        // Empty string clears the alias (the other person's name is shown again); anything else must be 1 to PEER_ALIAS_MAX characters.
         if (typeof body.peerAlias === 'string' && body.peerAlias.trim() === '') data.dmPeerAlias = null
         else {
             const alias = cleanPeerAlias(body.peerAlias)
@@ -53,8 +56,9 @@ export async function PUT(req: NextRequest) {
         create: { userId: guard.user.id, ...data },
         select: { dmNotify: true, dmPeerAlias: true },
     })
+    const info = await getPeerNameInfo(guard.user.id, guard.peerId)
     return NextResponse.json(
-        { dmNotify: profile.dmNotify, peerAlias: cleanPeerAlias(profile.dmPeerAlias) ?? DEFAULT_PEER_ALIAS },
+        { dmNotify: profile.dmNotify, peerAlias: cleanPeerAlias(profile.dmPeerAlias) ?? '', peerName: info.name },
         { headers: NO_STORE },
     )
 }
