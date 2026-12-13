@@ -1,5 +1,7 @@
 import prisma from '@/lib/prisma'
 import { getDmPeerId } from '@/lib/dm-access'
+import { isDisguised } from '@/lib/dm-disguise'
+import { DISGUISE_FALLBACK_ALIAS } from '@/lib/dm-alias-const'
 
 /**
  * The name each person sees for the other side of the private chat. T-GB-027f made an alias mandatory
@@ -39,12 +41,30 @@ export async function getPeerNameInfo(viewerId: string, peerId: string | null = 
         const p = await prisma.userProfile.findUnique({ where: { userId: viewerId }, select: { dmPeerAlias: true } })
         const alias = cleanPeerAlias(p?.dmPeerAlias)
         if (alias) return { name: alias, alias }
+        // T-GB-027j: a viewer with disguise on and no alias is shown the fixed fallback while locked, so the
+        // disguise screens never carry the real name. The real name only comes from getUnlockedPeerName.
+        if (await isDisguised(viewerId)) return { name: DISGUISE_FALLBACK_ALIAS, alias: null }
         if (!peerId) return { name: FALLBACK_PEER_NAME, alias: null }
-        const peer = await prisma.user.findUnique({ where: { id: peerId }, select: { name: true, profile: { select: { displayName: true } } } })
-        const shown = peer?.profile?.displayName?.trim() || peer?.name?.trim()
-        return { name: shown || FALLBACK_PEER_NAME, alias: null }
+        return { name: (await readPeerRealName(peerId)) ?? FALLBACK_PEER_NAME, alias: null }
     } catch {
         return { name: FALLBACK_PEER_NAME, alias: null }
+    }
+}
+
+async function readPeerRealName(peerId: string): Promise<string | null> {
+    const peer = await prisma.user.findUnique({ where: { id: peerId }, select: { name: true, profile: { select: { displayName: true } } } })
+    return peer?.profile?.displayName?.trim() || peer?.name?.trim() || null
+}
+
+/**
+ * The other person's normal name for a viewer who has disguise on and is UNLOCKED (T-GB-027j). The caller
+ * must have verified the unlock token; the alias is ignored here on purpose. Never put this in page props.
+ */
+export async function getUnlockedPeerName(peerId: string): Promise<string> {
+    try {
+        return (await readPeerRealName(peerId)) ?? FALLBACK_PEER_NAME
+    } catch {
+        return FALLBACK_PEER_NAME
     }
 }
 

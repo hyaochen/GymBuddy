@@ -17,6 +17,7 @@ import {
     REAL_ROOT_ATTR,
     showPrivacyCover,
 } from "@/lib/dm-privacy-cover"
+import { DISGUISE_FALLBACK_ALIAS } from "@/lib/dm-alias-const"
 import { useIsDesktop } from "@/lib/use-is-desktop"
 import { loadDmView, saveDmView, type DmViewMode } from "@/lib/dm-view-pref"
 import DisguiseView from "./DisguiseView"
@@ -130,6 +131,9 @@ export default function MessagesShell({
     // What this person sees for the other side; changed in the settings dialog, never a real name.
     const [peerName, setPeerName] = useState(initialPeerName)
     const [aliasSetting, setAliasSetting] = useState(initialAliasSetting)
+    // T-GB-027j: the other person's normal name, only while unlocked with disguise on. Fetched from the
+    // server after the unlock token is verified and dropped synchronously on every lock.
+    const [unlockedName, setUnlockedName] = useState<string | null>(null)
     const router = useRouter()
     const call = useCall()
     const isDesktop = useIsDesktop()
@@ -157,6 +161,26 @@ export default function MessagesShell({
         callPhaseRef.current = call?.phase
     }, [call?.phase])
 
+    const setCallNameOverride = call?.setPeerNameOverride
+    const shownName = enabled && !locked && unlockedName ? unlockedName : peerName
+    useEffect(() => {
+        setCallNameOverride?.(enabled && !locked && unlockedName ? unlockedName : null)
+    }, [setCallNameOverride, enabled, locked, unlockedName])
+    useEffect(() => () => setCallNameOverride?.(null), [setCallNameOverride])
+    useEffect(() => {
+        if (!enabled || locked) return
+        let cancelled = false
+        fetch("/api/messages/peer", { cache: "no-store" })
+            .then(r => (r.ok ? r.json() : null))
+            .then(d => {
+                if (!cancelled && d && typeof d.peerName === "string" && d.peerName) setUnlockedName(d.peerName)
+            })
+            .catch(() => undefined)
+        return () => {
+            cancelled = true
+        }
+    }, [enabled, locked])
+
     const lockedRef = useRef(locked)
     useEffect(() => {
         lockedRef.current = locked
@@ -173,13 +197,15 @@ export default function MessagesShell({
     const lock = useCallback((tellServer: boolean) => {
         if (!enabledRef.current) return
         lockedRef.current = true
+        setUnlockedName(null)
+        setCallNameOverride?.(null)
         setLocked(true)
         setSettingsOpen(false)
         window.dispatchEvent(new Event(DM_LOCKED_EVENT))
         if (tellServer) {
             fetch("/api/messages/disguise/lock", { method: "POST", keepalive: true }).catch(() => undefined)
         }
-    }, [])
+    }, [setCallNameOverride])
 
     const onUnlocked = useCallback(() => {
         lastActivity.current = Date.now()
@@ -372,7 +398,7 @@ export default function MessagesShell({
             ) : (
                 <RealChat
                     meId={meId}
-                    peerName={peerName}
+                    peerName={shownName}
                     disguiseEnabled={enabled}
                     desktopDisguise={desktopDisguise}
                     viewMode={viewMode}
@@ -402,11 +428,16 @@ export default function MessagesShell({
                     // The server has already locked every device; follow it.
                     setEnabled(true)
                     enabledRef.current = true
+                    // Locked screens never carry the real name: alias, else the fixed fallback.
+                    setPeerName(aliasSetting || DISGUISE_FALLBACK_ALIAS)
                     lock(false)
                 }}
                 onRemoved={() => {
                     setEnabled(false)
                     enabledRef.current = false
+                    // No disguise any more: the viewer's alias if saved, else the normal name.
+                    setPeerName(aliasSetting || unlockedName || peerName)
+                    setUnlockedName(null)
                     setSettingsOpen(false)
                 }}
             />

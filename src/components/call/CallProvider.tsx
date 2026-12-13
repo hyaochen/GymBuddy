@@ -21,6 +21,8 @@ export interface CallContextValue {
     phase: CallUiState["phase"]
     startCall: (type: CallType) => void
     setSheetMode: (mode: CallSheetMode) => void
+    /** Real name while the private chat is unlocked (T-GB-027j); null goes back to the page-supplied alias. */
+    setPeerNameOverride: (name: string | null) => void
 }
 
 const CallContext = createContext<CallContextValue | null>(null)
@@ -54,7 +56,7 @@ const STUN_FALLBACK: RTCIceServer[] = [{ urls: "stun:stun.cloudflare.com:3478" }
 
 export default function CallProvider({
     meId,
-    peerName,
+    peerName: pagePeerName,
     children,
 }: {
     meId: string
@@ -70,6 +72,8 @@ export default function CallProvider({
     const [facing, setFacing] = useState<"user" | "environment">("user")
     const [controlError, setControlError] = useState<string | null>(null)
     const [sheetMode, setSheetMode] = useState<CallSheetMode>(null)
+    const [peerNameOverride, setPeerNameOverride] = useState<string | null>(null)
+    const peerName = peerNameOverride ?? pagePeerName
 
     const dispatch = useCallback((action: CallAction) => {
         const next = reduceCall(uiRef.current, action)
@@ -726,7 +730,7 @@ export default function CallProvider({
         }
     }, [])
 
-    const value = useMemo<CallContextValue>(() => ({ phase: ui.phase, startCall, setSheetMode }), [ui.phase, startCall])
+    const value = useMemo<CallContextValue>(() => ({ phase: ui.phase, startCall, setSheetMode, setPeerNameOverride }), [ui.phase, startCall])
 
     return (
         <CallContext.Provider value={value}>

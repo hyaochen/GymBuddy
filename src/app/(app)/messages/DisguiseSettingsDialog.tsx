@@ -143,7 +143,7 @@ export default function DisguiseSettingsDialog({
                     <p className="text-base font-medium">偽裝設定</p>
                     <p className="mt-1 text-xs text-slate-500">{description}</p>
                     <div className="mt-3 grid gap-1">
-                        <label htmlFor="peer-alias-sheet">對方代稱（1 到 {ALIAS_MAX} 字，留空則顯示對方名稱）</label>
+                        <label htmlFor="peer-alias-sheet">對方代稱（1 到 {ALIAS_MAX} 字）</label>
                         <div className="flex gap-2">
                             <input
                                 id="peer-alias-sheet"
@@ -161,6 +161,7 @@ export default function DisguiseSettingsDialog({
                                 儲存代稱
                             </button>
                         </div>
+                        <p className="text-xs text-slate-500" data-testid="peer-alias-hint">偽裝時顯示的名稱，解鎖後顯示對方名稱；未啟用偽裝時則一律顯示此名稱。留空：偽裝時顯示「測試」，未啟用偽裝時顯示對方名稱。</p>
                         {aliasMsg && <p role="status" className="text-xs text-slate-500">{aliasMsg}</p>}
                     </div>
                     <label className="mt-3 grid gap-1">
@@ -213,7 +214,7 @@ export default function DisguiseSettingsDialog({
                     }}
                 >
                     <div className="grid gap-1 text-sm">
-                        <label htmlFor="peer-alias">對方代稱（1 到 {ALIAS_MAX} 字，留空則顯示對方名稱）</label>
+                        <label htmlFor="peer-alias">對方代稱（1 到 {ALIAS_MAX} 字）</label>
                         <div className="flex gap-2">
                             <Input
                                 id="peer-alias"
@@ -231,6 +232,7 @@ export default function DisguiseSettingsDialog({
                                 儲存代稱
                             </Button>
                         </div>
+                        <p className="text-xs text-muted-foreground" data-testid="peer-alias-hint">偽裝時顯示的名稱，解鎖後顯示對方名稱；未啟用偽裝時則一律顯示此名稱。留空：偽裝時顯示「測試」，未啟用偽裝時顯示對方名稱。</p>
                         {aliasMsg && <p role="status" className="text-xs text-muted-foreground">{aliasMsg}</p>}
                     </div>
                     <label className="grid gap-1 text-sm">
