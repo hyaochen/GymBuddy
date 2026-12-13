@@ -7,7 +7,7 @@ import { cn } from "@/lib/utils"
 import { NEUTRAL_FILE_TITLE, useNeutralTab } from "@/lib/use-neutral-tab"
 import { useCall } from "@/components/call/CallProvider"
 import { compressImageForDm } from "@/lib/dm-client-image"
-import { DM_WINDOW, type DmMessageDto } from "@/lib/dm-messages"
+import type { DmMessageDto } from "@/lib/dm-messages"
 import { plainBody } from "@/lib/dm-stickers"
 import { PASTE_MULTI_NOTICE, getPasteImages } from "@/lib/dm-paste"
 import { CHAT_COLS_KEY, defaultChatWidths, loadColWidths, saveColWidths } from "@/lib/sheet-cols"
@@ -24,6 +24,7 @@ import { RichText } from "./InlineSticker"
 import { useStickerLibrary } from "./useStickerLibrary"
 import { useStickerCompose } from "./useStickerCompose"
 import { DM_MAX_CHARS, type DmChat } from "./useDmChat"
+import { useHistoryScroll } from "./useHistoryScroll"
 
 const FILE_TITLE = NEUTRAL_FILE_TITLE
 const MIN_ROWS = 34
@@ -150,6 +151,11 @@ export default function SheetChat({
             if (sentRef.current === handleSent) sentRef.current = null
         }
     }, [sentRef, handleSent])
+    const getPinned = useCallback(() => stickToBottom.current, [])
+    const setPinned = useCallback((v: boolean) => {
+        stickToBottom.current = v
+    }, [])
+    const history = useHistoryScroll({ chat, scrollRef, getPinned, setPinned })
     const { messages, loaded, replyTo, setReplyTo, ephemeral, toggleEphemeral, sending, error, setError, burning, dmNotify, toggleNotify, clockOffset } = chat
     const stickerLib = useStickerLibrary(chat.usageVersion, onServerLocked)
     const insertInline = useCallback((s: StickerRef) => (barActive ? barRef : cellRef).current?.insertSticker(s), [barActive])
@@ -189,7 +195,8 @@ export default function SheetChat({
     function onScroll() {
         const el = scrollRef.current
         if (!el) return
-        stickToBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120
+        stickToBottom.current = !chat.detached && el.scrollHeight - el.scrollTop - el.clientHeight < 120
+        history.onScroll()
     }
 
     async function send() {
@@ -480,7 +487,8 @@ export default function SheetChat({
             </div>
 
             {/* Grid */}
-            <div ref={scrollRef} onScroll={onScroll} className="min-h-0 flex-1 overflow-auto bg-white" data-testid="sheet-scroll">
+            <div className="relative min-h-0 flex-1">
+            <div ref={scrollRef} onScroll={onScroll} className="h-full overflow-auto bg-white" data-testid="sheet-scroll">
                 <table
                     className="w-full table-fixed border-separate border-spacing-0"
                     style={{ minWidth: 44 + widths.reduce((a, b) => a + b, 0) + 64 }}
@@ -533,11 +541,11 @@ export default function SheetChat({
                                 </td>
                             </tr>
                         )}
-                        {messages.length >= DM_WINDOW && (
+                        {(chat.loadingOlder || (chat.atStart && !chat.hasOlder && messages.length > 0)) && (
                             <tr>
                                 {rowHead(2, false)}
                                 <td colSpan={5} className="border-b border-r border-slate-200 px-2 leading-6 text-slate-400">
-                                    僅顯示最近 {DM_WINDOW} 列
+                                    {chat.loadingOlder ? <Loader2 className="inline h-3.5 w-3.5 animate-spin" /> : "已經到最前面一列"}
                                 </td>
                             </tr>
                         )}
@@ -670,6 +678,21 @@ export default function SheetChat({
                         ))}
                     </tbody>
                 </table>
+            </div>
+            {history.showLatest && (
+                <button
+                    type="button"
+                    data-testid="sheet-jump-last"
+                    onClick={() => void history.goLatest()}
+                    className="absolute bottom-3 right-5 z-40 inline-flex items-center gap-1 border border-slate-400 bg-slate-100 px-2.5 py-1 text-xs text-slate-800 shadow hover:bg-slate-200"
+                >
+                    <svg viewBox="0 0 16 16" className="h-3 w-3" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+                        <path d="M8 2v11M3.5 8.5 8 13l4.5-4.5" />
+                    </svg>
+                    跳到最後一列
+                    {history.unread > 0 && <span className="ml-0.5 bg-indigo-600 px-1 text-[10px] leading-4 text-white">{history.unread > 99 ? "99+" : history.unread}</span>}
+                </button>
+            )}
             </div>
 
             <SheetTabs

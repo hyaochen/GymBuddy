@@ -4,7 +4,7 @@ import { plainBody, toStickerRef, type StickerRef } from '@/lib/dm-stickers'
 
 /** An ephemeral message disappears this long after the receiver read it. */
 export const EPHEMERAL_TTL_MS = 30_000
-/** The window the client keeps and the server reports as "still alive". */
+/** The newest window the server reports as "still alive" on each poll (older history is paged on demand). */
 export const DM_WINDOW = 200
 
 export function ephemeralCutoff(now: Date): Date {
@@ -137,7 +137,7 @@ export interface DmRow {
 
 const SNIPPET_LEN = 80
 
-type LiveRow = Pick<DmRow, 'id' | 'readAt' | 'isReply' | 'replyToId'> & { replyTo?: { createdAt?: Date } | null }
+type LiveRow = Pick<DmRow, 'id' | 'readAt' | 'isReply' | 'replyToId'> & { createdAt?: Date; replyTo?: { createdAt?: Date } | null }
 
 /** The quote is gone when deleted, or when it falls before the viewer's own clear point. */
 function isReplyGone(row: LiveRow, clearedAt: Date | null): boolean {
@@ -152,6 +152,7 @@ export function toLiveState(row: LiveRow, clearedAt: Date | null = null): LiveSt
         id: row.id,
         readAt: row.readAt ? row.readAt.toISOString() : null,
         replyGone: isReplyGone(row, clearedAt),
+        ...(row.createdAt ? { createdAt: row.createdAt.toISOString() } : {}),
     }
 }
 
@@ -190,12 +191,14 @@ export function toMessageDto(row: DmRow, meId: string, clearedAt: Date | null = 
     }
 }
 
-export interface LiveState { id: string; readAt: string | null; replyGone: boolean }
+export interface LiveState { id: string; readAt: string | null; replyGone: boolean; createdAt?: string }
 
 /**
  * Client-side merge of one poll: add new messages, refresh read marks, and
  * drop messages the server no longer reports (burned or expired). `live`
- * lists the newest DM_WINDOW messages that still exist.
+ * lists the newest DM_WINDOW messages that still exist. Older pages the reader
+ * scrolled back to are not covered by `live`: when `live` is a full window,
+ * anything older than its oldest entry is kept as is (never evicted by a poll).
  */
 export function reconcileMessages(
     current: DmMessageDto[],
@@ -206,17 +209,33 @@ export function reconcileMessages(
     const byId = new Map<string, DmMessageDto>()
     for (const m of current) byId.set(m.id, m)
     for (const m of incoming) byId.set(m.id, m)
+
+    // Only a full window can hide older rows; a short one lists every surviving message.
+    let boundary: { createdAt: string; id: string } | null = null
+    if (live.length >= DM_WINDOW) {
+        for (const l of live) {
+            const at = l.createdAt ?? byId.get(l.id)?.createdAt
+            if (!at) continue
+            if (!boundary || at < boundary.createdAt || (at === boundary.createdAt && l.id < boundary.id)) boundary = { createdAt: at, id: l.id }
+        }
+    }
+    const beforeWindow = (m: DmMessageDto) =>
+        boundary !== null && (m.createdAt < boundary.createdAt || (m.createdAt === boundary.createdAt && m.id < boundary.id))
+
     const merged: DmMessageDto[] = []
     for (const m of byId.values()) {
         const state = liveMap.get(m.id)
-        if (!state) continue
+        if (!state) {
+            if (beforeWindow(m)) merged.push(m)
+            continue
+        }
         let next = m
         if (state.readAt !== m.readAt) next = { ...next, readAt: state.readAt }
         if (state.replyGone && next.replyTo !== null && next.replyTo !== 'gone') next = { ...next, replyTo: 'gone' }
         merged.push(next)
     }
     merged.sort((x, y) => (x.createdAt === y.createdAt ? (x.id < y.id ? -1 : 1) : x.createdAt < y.createdAt ? -1 : 1))
-    return merged.slice(-DM_WINDOW)
+    return merged
 }
 
 // How far behind the server cursor an incremental poll reaches back. Rows are re-fetched and

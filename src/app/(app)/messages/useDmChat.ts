@@ -10,6 +10,7 @@ import {
     type DmMessageDto,
     type LiveState,
 } from "@/lib/dm-messages"
+import { DM_PAGE_DEFAULT, encodeCursor } from "@/lib/dm-history"
 import { DM_INLINE_STICKER_MAX, bodyDisplayLength, extractStickerIds, hasStickerToken, type StickerRef } from "@/lib/dm-stickers"
 
 const POLL_MS = 3000
@@ -19,6 +20,22 @@ interface PollResponse {
     messages: DmMessageDto[]
     live: LiveState[]
     now: number
+}
+
+interface PageResponse {
+    messages: DmMessageDto[]
+    hasMore?: boolean
+    found?: boolean
+    hasOlder?: boolean
+    hasNewer?: boolean
+    now: number
+}
+
+function mergeById(a: DmMessageDto[], b: DmMessageDto[]): DmMessageDto[] {
+    const byId = new Map<string, DmMessageDto>()
+    for (const m of a) byId.set(m.id, m)
+    for (const m of b) byId.set(m.id, m)
+    return [...byId.values()].sort((x, y) => (x.createdAt === y.createdAt ? (x.id < y.id ? -1 : 1) : x.createdAt < y.createdAt ? -1 : 1))
 }
 
 /**
@@ -50,6 +67,15 @@ export function useDmChat({
     // Bumped whenever a sticker (big or inline) was just stored, so the library (frequently used) reloads.
     const [usageVersion, setUsageVersion] = useState(0)
     const [, setTick] = useState(0)
+    // History paging: older rows exist on the server / the reader reached the very first message /
+    // a page is in flight / the view shows a window that is not attached to the newest messages.
+    const [hasOlder, setHasOlder] = useState(false)
+    const [atStart, setAtStart] = useState(false)
+    const [loadingOlder, setLoadingOlder] = useState(false)
+    const [loadingNewer, setLoadingNewer] = useState(false)
+    const [detached, setDetached] = useState(false)
+    // Peer messages that arrived while the view was detached from the newest ones.
+    const [detachedNew, setDetachedNew] = useState(0)
 
     const messagesRef = useRef<DmMessageDto[]>([])
     const clockOffset = useRef(0) // server now - client now
@@ -58,6 +84,12 @@ export function useDmChat({
     const cursorRef = useRef<number | null>(null)
     // Ids this client just created, with the time they were added (guards against an in-flight poll).
     const localSentRef = useRef<Map<string, number>>(new Map())
+    const detachedRef = useRef(false)
+    const detachedNewIds = useRef<Set<string>>(new Set())
+    // Bumped on every attach/detach switch so a response fetched under the old mode is discarded.
+    const epochRef = useRef(0)
+    const hasOlderRef = useRef(false)
+    const pagingRef = useRef({ older: false, newer: false })
     const onSentRef = useRef(onSent)
     useEffect(() => {
         onSentRef.current = onSent
@@ -114,9 +146,15 @@ export function useDmChat({
         setMessages(next)
     }, [])
 
+    const setOlder = useCallback((v: boolean) => {
+        hasOlderRef.current = v
+        setHasOlder(v)
+    }, [])
+
     const poll = useCallback(async () => {
         if (pollingRef.current) return
         pollingRef.current = true
+        const epoch = epochRef.current
         try {
             const startedAt = Date.now()
             const since = pollSince(cursorRef.current)
@@ -131,7 +169,21 @@ export function useDmChat({
             }
             if (!res.ok) return
             const data = (await res.json()) as PollResponse
+            if (epoch !== epochRef.current) return
             clockOffset.current = data.now - Date.now()
+            if (detachedRef.current) {
+                // Viewing an old window: keep read marks and removals fresh, count what is new, merge nothing in.
+                cursorRef.current = nextPollCursor(cursorRef.current, data.now, data.messages)
+                const have = new Set(messagesRef.current.map(m => m.id))
+                for (const m of data.messages) if (!m.mine && !have.has(m.id)) detachedNewIds.current.add(m.id)
+                setDetachedNew(detachedNewIds.current.size)
+                applyMessages(reconcileMessages(messagesRef.current, [], data.live))
+                return
+            }
+            if (since === null) {
+                setOlder(data.messages.length >= DM_WINDOW)
+                setAtStart(false)
+            }
             cursorRef.current = nextPollCursor(cursorRef.current, data.now, data.messages, since !== null && data.messages.length >= DM_WINDOW)
             // Re-read the ref: a send may have landed while this request was in flight. Such a message is
             // missing from this response's `live`, so keep it alive explicitly.
@@ -152,7 +204,7 @@ export function useDmChat({
         } finally {
             pollingRef.current = false
         }
-    }, [applyMessages, onServerLocked])
+    }, [applyMessages, onServerLocked, setOlder])
 
     // Poll every 3s; pause while the page is hidden, catch up when it returns.
     useEffect(() => {
@@ -197,6 +249,12 @@ export function useDmChat({
     function acceptSent(sent: DmMessageDto) {
         setReplyTo(null)
         if (sent.kind === "sticker" || hasStickerToken(sent.body)) setUsageVersion(v => v + 1)
+        if (detachedRef.current) {
+            // Sending from an old window: go back to the newest messages, which now include this one.
+            void backToLatest()
+            onSentRef.current?.()
+            return
+        }
         localSentRef.current.set(sent.id, Date.now())
         const liveForSent: LiveState = { id: sent.id, readAt: null, replyGone: false }
         const liveAll: LiveState[] = [
@@ -259,6 +317,119 @@ export function useDmChat({
         })
     }
 
+    function attach(serverNow: number) {
+        detachedRef.current = false
+        epochRef.current++
+        detachedNewIds.current = new Set()
+        setDetached(false)
+        setDetachedNew(0)
+        cursorRef.current = serverNow
+    }
+
+    /** Next older page above the oldest loaded message. Returns how many messages were added. */
+    async function loadOlder(): Promise<number> {
+        const oldest = messagesRef.current[0]
+        if (!oldest || !hasOlderRef.current || pagingRef.current.older) return 0
+        pagingRef.current.older = true
+        setLoadingOlder(true)
+        const epoch = epochRef.current
+        try {
+            const res = await fetch(`/api/messages?before=${encodeURIComponent(encodeCursor(oldest))}&limit=${DM_PAGE_DEFAULT}`, { cache: "no-store" })
+            if (res.headers.get("X-DM-Locked") === "1") {
+                onServerLocked()
+                return 0
+            }
+            if (!res.ok || epoch !== epochRef.current) return 0
+            const data = (await res.json()) as PageResponse
+            const before = messagesRef.current.length
+            applyMessages(mergeById(messagesRef.current, data.messages))
+            const more = data.hasMore === true
+            setOlder(more)
+            if (!more) setAtStart(true)
+            return messagesRef.current.length - before
+        } catch {
+            return 0
+        } finally {
+            pagingRef.current.older = false
+            setLoadingOlder(false)
+        }
+    }
+
+    /** Next newer page below the newest loaded message (only while detached). Re-attaches at the end. */
+    async function loadNewer(): Promise<number> {
+        const newest = messagesRef.current[messagesRef.current.length - 1]
+        if (!newest || !detachedRef.current || pagingRef.current.newer) return 0
+        pagingRef.current.newer = true
+        setLoadingNewer(true)
+        const epoch = epochRef.current
+        try {
+            const res = await fetch(`/api/messages?after=${encodeURIComponent(encodeCursor(newest))}&limit=${DM_PAGE_DEFAULT}`, { cache: "no-store" })
+            if (res.headers.get("X-DM-Locked") === "1") {
+                onServerLocked()
+                return 0
+            }
+            if (!res.ok || epoch !== epochRef.current) return 0
+            const data = (await res.json()) as PageResponse
+            const before = messagesRef.current.length
+            applyMessages(mergeById(messagesRef.current, data.messages))
+            if (data.hasMore !== true) attach(data.now)
+            return messagesRef.current.length - before
+        } catch {
+            return 0
+        } finally {
+            pagingRef.current.newer = false
+            setLoadingNewer(false)
+        }
+    }
+
+    /**
+     * Make `id` part of the loaded list. Already loaded: nothing to fetch. Otherwise the list is replaced by a
+     * window around it (the view is then detached from the newest messages). Returns whether it can be shown.
+     */
+    async function jumpToMessage(id: string): Promise<boolean> {
+        if (messagesRef.current.some(m => m.id === id)) return true
+        try {
+            const res = await fetch(`/api/messages?around=${encodeURIComponent(id)}`, { cache: "no-store" })
+            if (res.headers.get("X-DM-Locked") === "1") {
+                onServerLocked()
+                return false
+            }
+            if (!res.ok) return false
+            const data = (await res.json()) as PageResponse
+            if (data.found !== true || data.messages.length === 0) return false
+            epochRef.current++
+            applyMessages(data.messages)
+            setOlder(data.hasOlder === true)
+            setAtStart(data.hasOlder !== true)
+            if (data.hasNewer === true) {
+                detachedRef.current = true
+                detachedNewIds.current = new Set()
+                setDetached(true)
+                setDetachedNew(0)
+                cursorRef.current = data.now
+            } else {
+                attach(data.now)
+            }
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    /** Drop a detached or jumped window and reload the newest messages. */
+    async function backToLatest(): Promise<void> {
+        epochRef.current++
+        detachedRef.current = false
+        detachedNewIds.current = new Set()
+        setDetached(false)
+        setDetachedNew(0)
+        cursorRef.current = null
+        applyMessages([])
+        setLoaded(false)
+        for (let i = 0; i < 60 && pollingRef.current; i++) await new Promise(r => setTimeout(r, 50))
+        await poll()
+    }
+
     /** Clears only my side (T-GB-026). Returns whether it worked. */
     async function burn(): Promise<boolean> {
         setBurning(true)
@@ -269,6 +440,8 @@ export function useDmChat({
                 return false
             }
             applyMessages([])
+            setOlder(false)
+            setAtStart(false)
             setReplyTo(null)
             return true
         } catch {
@@ -297,6 +470,16 @@ export function useDmChat({
         sendSticker,
         usageVersion,
         burn,
+        hasOlder,
+        atStart,
+        loadingOlder,
+        loadingNewer,
+        detached,
+        detachedNew,
+        loadOlder,
+        loadNewer,
+        jumpToMessage,
+        backToLatest,
     }
 }
 

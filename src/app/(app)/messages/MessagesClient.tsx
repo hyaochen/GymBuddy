@@ -2,13 +2,13 @@
 
 import { useCallback, useEffect, useRef, useState, type MutableRefObject } from "react"
 import Link from "next/link"
-import { ArrowLeft, Bell, BellOff, Ellipsis, EyeOff, Flame, ImagePlus, Loader2, Phone, PhoneMissed, Reply, SendHorizontal, Sheet, Smile, Sticker, Trash2, Video, X } from "lucide-react"
+import { ArrowDown, ArrowLeft, Bell, BellOff, Ellipsis, EyeOff, Flame, ImagePlus, Loader2, Phone, PhoneMissed, Reply, Search, SendHorizontal, Sheet, Smile, Sticker, Trash2, Video, X } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { compressImageForDm } from "@/lib/dm-client-image"
 import { PASTE_MULTI_NOTICE, getPasteImages } from "@/lib/dm-paste"
-import { DM_WINDOW, EPHEMERAL_TTL_MS, type DmMessageDto } from "@/lib/dm-messages"
+import { EPHEMERAL_TTL_MS, type DmMessageDto } from "@/lib/dm-messages"
 import { useCall } from "@/components/call/CallProvider"
 import { formatCallRecord } from "@/lib/call-format"
 import { classifyGesture, hasReachedThreshold, swipeOffset, swipeProgress } from "@/lib/dm-swipe"
@@ -23,6 +23,8 @@ import { useStickerLibrary } from "./useStickerLibrary"
 import { useStickerCompose } from "./useStickerCompose"
 import { DM_MAX_CHARS, type DmChat } from "./useDmChat"
 import { useNeutralTab } from "@/lib/use-neutral-tab"
+import DmSearchPanel from "./DmSearchPanel"
+import { useHistoryScroll } from "./useHistoryScroll"
 
 interface SwipeState {
     id: string
@@ -92,7 +94,7 @@ export default function MessagesClient({
     const [image, setImage] = useState<File | null>(null)
     const [imagePreview, setImagePreview] = useState<string | null>(null)
     const [actionsFor, setActionsFor] = useState<string | null>(null)
-    const [highlightId, setHighlightId] = useState<string | null>(null)
+    const [searchOpen, setSearchOpen] = useState(false)
     const [burnOpen, setBurnOpen] = useState(false)
     const [lightbox, setLightbox] = useState<string | null>(null)
     const [menuOpen, setMenuOpen] = useState(false)
@@ -106,6 +108,10 @@ export default function MessagesClient({
     const fileRef = useRef<HTMLInputElement>(null)
     const handleSent = useCallback(() => {
         stickToBottom.current = true
+    }, [])
+    const getPinned = useCallback(() => stickToBottom.current, [])
+    const setPinned = useCallback((v: boolean) => {
+        stickToBottom.current = v
     }, [])
     const {
         messages,
@@ -126,6 +132,8 @@ export default function MessagesClient({
         burn: burnChat,
         usageVersion,
     } = chat
+    const history = useHistoryScroll({ chat, scrollRef: listRef, getPinned, setPinned })
+    const highlightId = history.highlightId
     useEffect(() => {
         sentRef.current = handleSent
         return () => {
@@ -234,7 +242,8 @@ export default function MessagesClient({
     function onScroll() {
         const el = listRef.current
         if (!el) return
-        stickToBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80
+        stickToBottom.current = !chat.detached && el.scrollHeight - el.scrollTop - el.clientHeight < 80
+        history.onScroll()
     }
 
     useEffect(() => {
@@ -380,11 +389,13 @@ export default function MessagesClient({
     }
 
     function jumpTo(id: string) {
-        const el = document.getElementById(`dm-${id}`)
-        if (!el) return
-        el.scrollIntoView({ block: "center", behavior: "smooth" })
-        setHighlightId(id)
-        setTimeout(() => setHighlightId(h => (h === id ? null : h)), 1500)
+        void history.jumpTo(id)
+    }
+
+    function pickSearchResult(id: string) {
+        setSearchOpen(false)
+        composerRef.current?.blur()
+        void history.jumpTo(id)
     }
 
     const lastMineId = [...messages].reverse().find(m => m.mine && m.kind !== "call")?.id
@@ -399,7 +410,7 @@ export default function MessagesClient({
                 "flex flex-col overflow-hidden bg-background",
                 fullscreen
                     ? "fixed inset-0 z-[45]"
-                    : "fixed inset-x-0 z-[45] top-[var(--dm-top,0px)] h-[var(--dm-h,100dvh)] md:static md:z-auto md:top-auto md:h-[calc(100dvh-3.5625rem)] md:-my-4"
+                    : "fixed inset-x-0 z-[45] top-[var(--dm-top,0px)] h-[var(--dm-h,100dvh)] md:relative md:z-auto md:top-auto md:h-[calc(100dvh-3.5625rem)] md:-my-4"
             )}
         >
             {fullscreen && <NeutralTab />}
@@ -429,6 +440,16 @@ export default function MessagesClient({
                     className="p-2 rounded-lg text-foreground hover:bg-muted disabled:opacity-40"
                 >
                     <Video className="h-5 w-5" />
+                </button>
+                <button
+                    type="button"
+                    aria-label="搜尋訊息"
+                    title="搜尋訊息"
+                    data-testid="dm-search-open"
+                    onClick={() => { setMenuOpen(false); setSearchOpen(true) }}
+                    className="p-2 rounded-lg text-foreground hover:bg-muted"
+                >
+                    <Search className="h-5 w-5" />
                 </button>
                 {/* sm and up: bell and burn stay inline. Phones: they fold into the overflow menu below. */}
                 <button
@@ -539,7 +560,8 @@ export default function MessagesClient({
             </div>
 
             {/* Messages */}
-            <div ref={listRef} onScroll={onScroll} onClick={onListClick} className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-contain">
+            <div className="relative flex-1 min-h-0">
+            <div ref={listRef} onScroll={onScroll} onClick={onListClick} className="h-full overflow-y-auto overflow-x-hidden overscroll-contain">
             <div className="mx-auto w-full space-y-2 px-3 py-3 md:max-w-3xl">
                 {!loaded && (
                     <div className="flex justify-center py-8 text-muted-foreground">
@@ -549,8 +571,13 @@ export default function MessagesClient({
                 {loaded && messages.length === 0 && (
                     <p className="text-center text-sm text-muted-foreground py-10">還沒有訊息</p>
                 )}
-                {messages.length >= DM_WINDOW && (
-                    <p className="text-center text-xs text-muted-foreground">只顯示最近 {DM_WINDOW} 則</p>
+                {chat.loadingOlder && (
+                    <div className="flex justify-center py-2 text-muted-foreground" data-testid="dm-loading-older">
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                    </div>
+                )}
+                {chat.atStart && !chat.hasOlder && messages.length > 0 && (
+                    <p className="text-center text-xs text-muted-foreground" data-testid="dm-at-start">已經到最早的訊息</p>
                 )}
                 {messages.map(m => {
                     const remaining =
@@ -602,7 +629,7 @@ export default function MessagesClient({
                                         : m.mine
                                             ? "rounded-2xl px-3 py-2 bg-primary text-primary-foreground rounded-br-sm"
                                             : "rounded-2xl px-3 py-2 bg-muted text-foreground rounded-bl-sm",
-                                    highlightId === m.id && "ring-2 ring-ring"
+                                    highlightId === m.id && "ring-2 ring-offset-2 ring-ring ring-offset-background"
                                 )}
                             >
                                 {m.replyTo && (
@@ -679,7 +706,29 @@ export default function MessagesClient({
                         </div>
                     )
                 })}
+                {chat.loadingNewer && (
+                    <div className="flex justify-center py-2 text-muted-foreground">
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                    </div>
+                )}
             </div>
+            </div>
+            {history.showLatest && (
+                <button
+                    type="button"
+                    data-testid="dm-back-to-latest"
+                    onClick={() => void history.goLatest()}
+                    className="absolute bottom-3 right-3 z-10 inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-3.5 py-2 text-sm font-medium text-foreground shadow-lg hover:bg-muted"
+                >
+                    <ArrowDown className="h-4 w-4" aria-hidden="true" />
+                    回到最新
+                    {history.unread > 0 && (
+                        <span data-testid="dm-unread-badge" className="ml-0.5 min-w-5 rounded-full bg-primary px-1.5 text-center text-xs leading-5 text-primary-foreground">
+                            {history.unread > 99 ? "99+" : history.unread}
+                        </span>
+                    )}
+                </button>
+            )}
             </div>
 
             {/* Composer */}
@@ -801,6 +850,10 @@ export default function MessagesClient({
                         <StickerPanel heightPx={phonePanelHeight(panelPx, typeof window === "undefined" ? 0 : window.innerHeight)} disabled={sending} lib={stickerLib} onPick={s => void pickSticker(s)} />
                     </div>
                 </div>
+            )}
+
+            {searchOpen && (
+                <DmSearchPanel peerName={peerName} onClose={() => setSearchOpen(false)} onPick={pickSearchResult} onServerLocked={onServerLocked} />
             )}
 
             {/* Burn confirmation */}

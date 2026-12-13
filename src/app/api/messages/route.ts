@@ -25,6 +25,7 @@ import {
     toMessageDto,
     type DmRow,
 } from '@/lib/dm-messages'
+import { DM_AROUND_SIDE, clampLimit, newerThan, olderThan, parseCursor } from '@/lib/dm-history'
 
 export const dynamic = 'force-dynamic'
 
@@ -73,15 +74,8 @@ export async function GET(req: NextRequest) {
     // My own clear point only; the peer's is never read into the response.
     const clearedAt = await getClearedAt(prisma, user.id)
 
-    // Only the open, visible page counts as "read".
-    if (req.nextUrl.searchParams.get('visible') === '1') {
-        await prisma.directMessage.updateMany({
-            where: { senderId: peerId, receiverId: user.id, readAt: null },
-            data: { readAt: now },
-        })
-    }
-
-    const pair = {
+    const params = req.nextUrl.searchParams
+    const pairOnly = {
         OR: [
             { senderId: user.id, receiverId: peerId },
             { senderId: peerId, receiverId: user.id },
@@ -89,13 +83,79 @@ export async function GET(req: NextRequest) {
         ...visibleSince(clearedAt),
     }
 
+    // History paging (T-GB-029): older page, newer page, or a window around one message. Same guard, lock
+    // and clearedAt rules as the poll above; never marks anything read.
+    if (params.has('before') || params.has('after') || params.has('around')) {
+        const toDtos = async (rows: unknown[]) =>
+            attachInlineStickers(prisma, (rows as DmRow[]).map(r => toMessageDto(r, user.id, clearedAt)))
+        const beforeRaw = params.get('before')
+        const afterRaw = params.get('after')
+        const aroundId = params.get('around')
+        if (beforeRaw !== null || afterRaw !== null) {
+            const forward = afterRaw !== null
+            const cursor = parseCursor(forward ? afterRaw : beforeRaw)
+            if (!cursor) return json({ error: '參數錯誤' }, 400)
+            const limit = clampLimit(params.get('limit'))
+            const rows = await prisma.directMessage.findMany({
+                where: { AND: [pairOnly, forward ? newerThan(cursor) : olderThan(cursor)] },
+                select: rowSelect,
+                orderBy: [{ createdAt: forward ? 'asc' : 'desc' }, { id: forward ? 'asc' : 'desc' }],
+                take: limit + 1,
+            })
+            const more = rows.length > limit
+            const page = rows.slice(0, limit)
+            if (!forward) page.reverse()
+            return json({ messages: await toDtos(page), hasMore: more, now: now.getTime() })
+        }
+        if (!aroundId || !/^[A-Za-z0-9_-]{1,64}$/.test(aroundId)) return json({ error: '參數錯誤' }, 400)
+        const target = await prisma.directMessage.findFirst({
+            where: { AND: [pairOnly, { id: aroundId }] },
+            select: rowSelect,
+        })
+        if (!target) return json({ messages: [], found: false, hasOlder: false, hasNewer: false, now: now.getTime() })
+        const anchor = { ms: target.createdAt.getTime(), id: target.id }
+        const [olderRows, newerRows] = await Promise.all([
+            prisma.directMessage.findMany({
+                where: { AND: [pairOnly, olderThan(anchor)] },
+                select: rowSelect,
+                orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+                take: DM_AROUND_SIDE + 1,
+            }),
+            prisma.directMessage.findMany({
+                where: { AND: [pairOnly, newerThan(anchor)] },
+                select: rowSelect,
+                orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+                take: DM_AROUND_SIDE + 1,
+            }),
+        ])
+        const older = olderRows.slice(0, DM_AROUND_SIDE).reverse()
+        const newer = newerRows.slice(0, DM_AROUND_SIDE)
+        return json({
+            messages: await toDtos([...older, target, ...newer]),
+            found: true,
+            hasOlder: olderRows.length > DM_AROUND_SIDE,
+            hasNewer: newerRows.length > DM_AROUND_SIDE,
+            now: now.getTime(),
+        })
+    }
+
+    // Only the open, visible page counts as "read".
+    if (params.get('visible') === '1') {
+        await prisma.directMessage.updateMany({
+            where: { senderId: peerId, receiverId: user.id, readAt: null },
+            data: { readAt: now },
+        })
+    }
+
+    const pair = pairOnly
+
     const sinceRaw = req.nextUrl.searchParams.get('since')
     const sinceMs = sinceRaw && /^\d{1,15}$/.test(sinceRaw) ? Number(sinceRaw) : null
 
     const [liveRows, incomingRows] = await Promise.all([
         prisma.directMessage.findMany({
             where: pair,
-            select: { id: true, readAt: true, isReply: true, replyToId: true, replyTo: { select: { createdAt: true } } },
+            select: { id: true, readAt: true, createdAt: true, isReply: true, replyToId: true, replyTo: { select: { createdAt: true } } },
             orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
             take: DM_WINDOW,
         }),
