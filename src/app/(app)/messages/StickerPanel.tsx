@@ -242,6 +242,7 @@ export default function StickerPanel({
             {preview && (
                 <div
                     data-testid="sticker-preview"
+                    data-dm-hold=""
                     aria-hidden="true"
                     className={cn(
                         "pointer-events-none absolute left-1/2 top-12 z-10 -translate-x-1/2 rounded-xl border p-2 shadow-xl",

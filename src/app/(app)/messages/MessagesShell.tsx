@@ -8,11 +8,15 @@ import {
     DM_HEARTBEAT_MS,
     DM_LOCKED_EVENT,
     DM_UNLOCKED_EVENT,
+    coverIdleMs,
+    shouldIdleCover,
     shouldIdleLock,
 } from "@/lib/dm-lock-events"
+import { hidePrivacyCover, REAL_ROOT_ATTR, showPrivacyCover } from "@/lib/dm-privacy-cover"
 import { useIsDesktop } from "@/lib/use-is-desktop"
 import { loadDmView, saveDmView, type DmViewMode } from "@/lib/dm-view-pref"
 import DisguiseView from "./DisguiseView"
+import DmPrivacyCover from "./DmPrivacyCover"
 import DisguiseSettingsDialog from "./DisguiseSettingsDialog"
 import MessagesClient from "./MessagesClient"
 import SheetChat from "./SheetChat"
@@ -88,7 +92,7 @@ function RealChat({
     )
 }
 
-const ACTIVITY_EVENTS = ["pointerdown", "pointermove", "keydown", "wheel", "touchstart", "touchmove", "scroll"] as const
+const ACTIVITY_EVENTS = ["pointerdown", "pointermove", "keydown", "beforeinput", "input", "compositionupdate", "wheel", "touchstart", "touchmove", "scroll"] as const
 
 /**
  * Decides what /messages shows. With disguise on and no unlock: only the fake screen is mounted,
@@ -191,16 +195,28 @@ export default function MessagesShell({
         if (!enabled || locked) return
         lastActivity.current = Date.now()
 
+        // Cover first, synchronously: iOS snapshots the screen before a React render can land.
         const onVisibility = () => {
-            if (document.visibilityState === "hidden") lock(true)
+            if (document.visibilityState === "hidden") {
+                showPrivacyCover()
+                lock(true)
+            }
         }
-        const onPageHide = () => lock(true)
+        const onPageHide = () => {
+            showPrivacyCover()
+            lock(true)
+        }
+        const onFreeze = () => {
+            showPrivacyCover()
+            lock(true)
+        }
         const onPageShow = (e: PageTransitionEvent) => {
             // Restored from the back/forward cache: never trust what was frozen on screen.
             if (e.persisted) lock(true)
         }
         const onBlur = () => {
             if (Date.now() < blurHoldUntil.current) return
+            showPrivacyCover()
             lock(true)
         }
         const onFocus = () => {
@@ -209,8 +225,10 @@ export default function MessagesShell({
         const onActivity = () => {
             lastActivity.current = Date.now()
         }
+        hidePrivacyCover()
 
         document.addEventListener("visibilitychange", onVisibility)
+        document.addEventListener("freeze", onFreeze)
         window.addEventListener("pagehide", onPageHide)
         window.addEventListener("pageshow", onPageShow)
         window.addEventListener("blur", onBlur)
@@ -220,6 +238,24 @@ export default function MessagesShell({
         const idleTimer = setInterval(() => {
             if (shouldIdleLock(Date.now(), lastActivity.current, callPhaseRef.current)) lock(true)
         }, 5000)
+
+        // Phone idle cover: the app-switcher snapshot cannot be beaten reliably, so a quiet phone shows the
+        // fake screen by itself. A tap on it brings the real chat back (no code needed).
+        const coverTimer = setInterval(() => {
+            const isPhone = window.matchMedia("(pointer: coarse)").matches || window.innerWidth < 768
+            if (
+                shouldIdleCover({
+                    now: Date.now(),
+                    lastActivity: lastActivity.current,
+                    idleMs: coverIdleMs(),
+                    isPhone,
+                    callPhase: callPhaseRef.current,
+                    holdOpen: !!document.querySelector("[data-dm-hold]"),
+                })
+            ) {
+                showPrivacyCover()
+            }
+        }, 1000)
 
         const beat = setInterval(async () => {
             if (document.visibilityState !== "visible") return
@@ -235,12 +271,14 @@ export default function MessagesShell({
 
         return () => {
             document.removeEventListener("visibilitychange", onVisibility)
+            document.removeEventListener("freeze", onFreeze)
             window.removeEventListener("pagehide", onPageHide)
             window.removeEventListener("pageshow", onPageShow)
             window.removeEventListener("blur", onBlur)
             window.removeEventListener("focus", onFocus)
             for (const ev of ACTIVITY_EVENTS) window.removeEventListener(ev, onActivity, { capture: true })
             clearInterval(idleTimer)
+            clearInterval(coverTimer)
             clearInterval(beat)
         }
     }, [enabled, locked, lock])
@@ -261,6 +299,7 @@ export default function MessagesShell({
 
     return (
         <>
+            <div {...{ [REAL_ROOT_ATTR]: "" }}>
             {view === "stickers" && isStickerAdmin ? (
                 <StickerManager
                     disguiseEnabled={enabled}
@@ -290,6 +329,8 @@ export default function MessagesShell({
                     onOpenStickers={() => setView("stickers")}
                 />
             )}
+            </div>
+            <DmPrivacyCover peerName={peerName} />
             <DisguiseSettingsDialog
                 sheet={sheetMode}
                 open={settingsOpen}
