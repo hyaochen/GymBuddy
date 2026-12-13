@@ -1,30 +1,25 @@
 import { describe, it, expect, afterEach } from 'vitest'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
-import { DM_COVER_IDLE_MS, coverIdleMs, shouldIdleCover } from '@/lib/dm-lock-events'
-import { COVER_ID, hidePrivacyCover, isPrivacyCoverShown, showPrivacyCover } from '@/lib/dm-privacy-cover'
+import { COVER_ID, EDGE_BOTTOM_PX, hidePrivacyCover, isPrivacyCoverShown, isSystemGestureStart, showPrivacyCover } from '@/lib/dm-privacy-cover'
 
-const base = { now: 100_000, lastActivity: 100_000 - DM_COVER_IDLE_MS, idleMs: DM_COVER_IDLE_MS, isPhone: true, callPhase: 'idle', holdOpen: false }
+const screen = { viewportWidth: 390, viewportHeight: 844, safeBottom: 34 }
 
-describe('idle cover rule', () => {
-    it('15 秒沒有操作就遮住', () => {
-        expect(shouldIdleCover(base)).toBe(true)
-        expect(shouldIdleCover({ ...base, lastActivity: base.now - DM_COVER_IDLE_MS + 1 })).toBe(false)
+describe('system gesture start rule', () => {
+    it('底邊 34px 內算系統手勢起點', () => {
+        expect(isSystemGestureStart({ ...screen, x: 200, y: 844 - 1 })).toBe(true)
+        expect(isSystemGestureStart({ ...screen, x: 200, y: 844 - EDGE_BOTTOM_PX })).toBe(true)
+        expect(isSystemGestureStart({ ...screen, x: 200, y: 844 - EDGE_BOTTOM_PX - 1 })).toBe(false)
     })
-    it('電腦版不套用', () => expect(shouldIdleCover({ ...base, isPhone: false })).toBe(false))
-    it('通話中、貼圖預覽中不遮', () => {
-        expect(shouldIdleCover({ ...base, callPhase: 'connected' })).toBe(false)
-        expect(shouldIdleCover({ ...base, callPhase: 'ended' })).toBe(true)
-        expect(shouldIdleCover({ ...base, holdOpen: true })).toBe(false)
+    it('沒有 home indicator 時底邊縮成 20px', () => {
+        expect(isSystemGestureStart({ ...screen, safeBottom: 0, x: 10, y: 844 - 25 })).toBe(false)
+        expect(isSystemGestureStart({ ...screen, safeBottom: 0, x: 10, y: 844 - 10 })).toBe(true)
     })
-    it('秒數可由測試覆寫但不低於 500ms', () => {
-        const w = globalThis as unknown as { window?: Record<string, unknown> }
-        w.window = { __DM_COVER_IDLE_MS: 2000 }
-        expect(coverIdleMs()).toBe(2000)
-        w.window = { __DM_COVER_IDLE_MS: 10 }
-        expect(coverIdleMs()).toBe(DM_COVER_IDLE_MS)
-        delete w.window
-        expect(coverIdleMs()).toBe(DM_COVER_IDLE_MS)
+    it('右上角算控制中心，左上角與一般位置不算', () => {
+        expect(isSystemGestureStart({ ...screen, x: 380, y: 5 })).toBe(true)
+        expect(isSystemGestureStart({ ...screen, x: 20, y: 5 })).toBe(false)
+        expect(isSystemGestureStart({ ...screen, x: 380, y: 60 })).toBe(false)
+        expect(isSystemGestureStart({ ...screen, x: 200, y: 400 })).toBe(false)
     })
 })
 
@@ -63,6 +58,22 @@ describe('shell wiring (source)', () => {
             expect(body).not.toMatch(/requestAnimationFrame|setState|setLocked/)
         }
         expect(src).toContain('addEventListener("freeze"')
+    })
+    it('底邊 touchstart 同步遮罩、touchcancel 維持並上鎖、touchend 延遲後確認可見才恢復', () => {
+        const start = src.match(/const onEdgeStart = \([^)]*\) => \{([\s\S]*?)\n        \}/)![1]
+        expect(start).toContain('showPrivacyCover()')
+        expect(start).not.toMatch(/requestAnimationFrame|setState|setLocked|setTimeout/)
+        const cancel = src.match(/const onEdgeCancel = \([^)]*\) => \{([\s\S]*?)\n        \}/)![1]
+        expect(cancel.indexOf('showPrivacyCover()')).toBeLessThan(cancel.indexOf('lock(true)'))
+        expect(cancel).not.toContain('hidePrivacyCover')
+        const end = src.match(/const onEdgeEnd = \([^)]*\) => \{([\s\S]*?)\n        \}/)![1]
+        expect(end).toContain('EDGE_RESTORE_MS')
+        expect(end).toContain('hasFocus()')
+        expect(end).toContain('visibilityState === "visible"')
+        expect(src).toMatch(/matchMedia\("\(pointer: coarse\)"\)/)
+    })
+    it('閒置遮罩已移除', () => {
+        expect(src).not.toMatch(/coverIdleMs|shouldIdleCover|__DM_COVER_IDLE_MS|coverTimer/)
     })
     it('真實對話包在 data-dm-real-root 內，遮罩常駐', () => {
         expect(src).toContain('REAL_ROOT_ATTR')

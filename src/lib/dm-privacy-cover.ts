@@ -33,3 +33,31 @@ export function isPrivacyCoverShown(): boolean {
     const cover = coverEl()
     return !!cover && cover.style.display === 'block'
 }
+
+/** Bottom strip (px) that the iOS home-indicator swipe starts in. The composer clears it with safe-area padding. */
+export const EDGE_BOTTOM_PX = 34
+/** Without a home indicator (no safe-area inset) the bottom strip shrinks so the composer is not covered. */
+export const EDGE_BOTTOM_NO_INSET_PX = 20
+/** Top strip (px) at the right edge where the control-center swipe starts. */
+export const EDGE_TOP_PX = 20
+/** Fraction of the width, measured from the right, that counts as the control-center corner. */
+export const EDGE_TOP_RIGHT_FRACTION = 0.4
+/** After touchend, wait this long for a system gesture to take over before the cover is lifted. */
+export const EDGE_RESTORE_MS = 300
+
+/**
+ * Pure rule: does a touch start where an iOS system gesture (home / app switcher / control center) begins?
+ * viewportHeight and viewportWidth come from window.innerHeight/innerWidth (the full screen in standalone).
+ */
+export function isSystemGestureStart(opts: {
+    x: number
+    y: number
+    viewportWidth: number
+    viewportHeight: number
+    safeBottom: number
+}): boolean {
+    const bottom = opts.safeBottom > 0 ? EDGE_BOTTOM_PX : EDGE_BOTTOM_NO_INSET_PX
+    if (opts.y >= opts.viewportHeight - bottom) return true
+    if (opts.y <= EDGE_TOP_PX && opts.x >= opts.viewportWidth * (1 - EDGE_TOP_RIGHT_FRACTION)) return true
+    return false
+}

@@ -8,11 +8,15 @@ import {
     DM_HEARTBEAT_MS,
     DM_LOCKED_EVENT,
     DM_UNLOCKED_EVENT,
-    coverIdleMs,
-    shouldIdleCover,
     shouldIdleLock,
 } from "@/lib/dm-lock-events"
-import { hidePrivacyCover, REAL_ROOT_ATTR, showPrivacyCover } from "@/lib/dm-privacy-cover"
+import {
+    EDGE_RESTORE_MS,
+    hidePrivacyCover,
+    isSystemGestureStart,
+    REAL_ROOT_ATTR,
+    showPrivacyCover,
+} from "@/lib/dm-privacy-cover"
 import { useIsDesktop } from "@/lib/use-is-desktop"
 import { loadDmView, saveDmView, type DmViewMode } from "@/lib/dm-view-pref"
 import DisguiseView from "./DisguiseView"
@@ -231,6 +235,66 @@ export default function MessagesShell({
         }
         hidePrivacyCover()
 
+        // Phone only: a touch that starts on the home-indicator strip (or the control-center corner) is the
+        // start of a system gesture. iOS snapshots before any background event, so cover now; lift the cover
+        // only if the touch ends and the page is still visible and focused shortly after.
+        const isPhone = window.matchMedia("(pointer: coarse)").matches
+        let probe: HTMLElement | null = null
+        const safeBottom = () => {
+            if (!probe) {
+                probe = document.createElement("div")
+                probe.style.cssText = "position:fixed;left:0;bottom:0;width:0;height:env(safe-area-inset-bottom,0px);visibility:hidden;pointer-events:none"
+                document.body.appendChild(probe)
+            }
+            return probe.getBoundingClientRect().height
+        }
+        let edgeCovered = false
+        let restoreTimer: ReturnType<typeof setTimeout> | null = null
+        const clearRestore = () => {
+            if (restoreTimer) clearTimeout(restoreTimer)
+            restoreTimer = null
+        }
+        const onEdgeStart = (e: TouchEvent) => {
+            const t = e.changedTouches[0]
+            if (!t) return
+            const vv = window.visualViewport
+            const hit = isSystemGestureStart({
+                x: t.clientX,
+                y: t.clientY,
+                viewportWidth: window.innerWidth,
+                viewportHeight: Math.max(window.innerHeight, vv ? vv.height + vv.offsetTop : 0),
+                safeBottom: safeBottom(),
+            })
+            if (!hit) return
+            clearRestore()
+            edgeCovered = true
+            showPrivacyCover()
+        }
+        const onEdgeCancel = () => {
+            if (!edgeCovered) return
+            clearRestore()
+            showPrivacyCover()
+            lock(true)
+        }
+        const onEdgeEnd = () => {
+            if (!edgeCovered) return
+            clearRestore()
+            restoreTimer = setTimeout(() => {
+                restoreTimer = null
+                if (!edgeCovered) return
+                if (document.visibilityState === "visible" && document.hasFocus()) {
+                    edgeCovered = false
+                    hidePrivacyCover()
+                }
+            }, EDGE_RESTORE_MS)
+        }
+        if (isPhone) {
+            document.addEventListener("touchstart", onEdgeStart, { capture: true, passive: true })
+            document.addEventListener("touchcancel", onEdgeCancel, { capture: true, passive: true })
+            document.addEventListener("pointercancel", onEdgeCancel, { capture: true, passive: true })
+            document.addEventListener("touchend", onEdgeEnd, { capture: true, passive: true })
+        }
+
         document.addEventListener("visibilitychange", onVisibility)
         document.addEventListener("freeze", onFreeze)
         window.addEventListener("pagehide", onPageHide)
@@ -242,24 +306,6 @@ export default function MessagesShell({
         const idleTimer = setInterval(() => {
             if (shouldIdleLock(Date.now(), lastActivity.current, callPhaseRef.current)) lock(true)
         }, 5000)
-
-        // Phone idle cover: the app-switcher snapshot cannot be beaten reliably, so a quiet phone shows the
-        // fake screen by itself. A tap on it brings the real chat back (no code needed).
-        const coverTimer = setInterval(() => {
-            const isPhone = window.matchMedia("(pointer: coarse)").matches || window.innerWidth < 768
-            if (
-                shouldIdleCover({
-                    now: Date.now(),
-                    lastActivity: lastActivity.current,
-                    idleMs: coverIdleMs(),
-                    isPhone,
-                    callPhase: callPhaseRef.current,
-                    holdOpen: !!document.querySelector("[data-dm-hold]"),
-                })
-            ) {
-                showPrivacyCover()
-            }
-        }, 1000)
 
         const beat = setInterval(async () => {
             if (document.visibilityState !== "visible") return
@@ -281,8 +327,13 @@ export default function MessagesShell({
             window.removeEventListener("blur", onBlur)
             window.removeEventListener("focus", onFocus)
             for (const ev of ACTIVITY_EVENTS) window.removeEventListener(ev, onActivity, { capture: true })
+            document.removeEventListener("touchstart", onEdgeStart, { capture: true })
+            document.removeEventListener("touchcancel", onEdgeCancel, { capture: true })
+            document.removeEventListener("pointercancel", onEdgeCancel, { capture: true })
+            document.removeEventListener("touchend", onEdgeEnd, { capture: true })
+            clearRestore()
+            probe?.remove()
             clearInterval(idleTimer)
-            clearInterval(coverTimer)
             clearInterval(beat)
         }
     }, [enabled, locked, lock])

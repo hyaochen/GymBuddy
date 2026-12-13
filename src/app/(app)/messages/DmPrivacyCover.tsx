@@ -5,7 +5,7 @@ import { COVER_ID, hidePrivacyCover } from "@/lib/dm-privacy-cover"
 
 /**
  * Always in the DOM, hidden. It is shown synchronously (see dm-privacy-cover.ts) when the page goes to
- * the background or after the phone sits idle. It carries only the fake look: the alias, an empty
+ * the background. It carries only the fake look: the alias, an empty
  * conversation and an empty composer. A tap brings the real chat back; there is no real content in here.
  * The display style is a constant, so React never rewrites what the helpers set.
  */
